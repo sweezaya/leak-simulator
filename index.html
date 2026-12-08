@@ -1,0 +1,1341 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Симулятор поиска утечек</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600&family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+<style>
+/* Layout: one-screen dispatcher console — mnemoscheme on top, four instrument tabs with live readouts, the active tab fills the rest of the screen */
+:root{
+  --bg:#eef1f4;--bg-2:#e3e8ed;--panel:#ffffff;--panel-2:#f4f6f8;--line:#d6dde4;
+  --ink:#0f1720;--ink-2:#46525f;--muted:#66717d;
+  --accent:#2a78d6;--accent-soft:#e7effa;--oil:#eb6834;--gen:#1baf7a;
+  --good:#0ca30c;--warn:#fab219;--crit:#d03b3b;--good-bg:#e6f4e6;--warn-bg:#fff3d6;--crit-bg:#fbe8e8;
+  --grid:#e2e7ec;--base:#c3cad2;--pipe:#d4dae1;--pipe-edge:#aab3bd;
+  --shadow:0 1px 2px rgba(16,32,48,.06);
+  --f-ui:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;
+  --f-mono:"IBM Plex Mono",ui-monospace,"SFMono-Regular",Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    --bg:#0d1217;--bg-2:#121921;--panel:#161d25;--panel-2:#1c242d;--line:#27313b;
+    --ink:#e8edf2;--ink-2:#b5bfc9;--muted:#8d98a3;
+    --accent:#3987e5;--accent-soft:#18283a;--oil:#d95926;--gen:#199e70;
+    --good-bg:#122916;--warn-bg:#33290f;--crit-bg:#3a1819;
+    --grid:#232d37;--base:#38444f;--pipe:#2e3943;--pipe-edge:#46535f;
+    --shadow:none;color-scheme:dark;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#0d1217;--bg-2:#121921;--panel:#161d25;--panel-2:#1c242d;--line:#27313b;
+  --ink:#e8edf2;--ink-2:#b5bfc9;--muted:#8d98a3;
+  --accent:#3987e5;--accent-soft:#18283a;--oil:#d95926;--gen:#199e70;
+  --good-bg:#122916;--warn-bg:#33290f;--crit-bg:#3a1819;
+  --grid:#232d37;--base:#38444f;--pipe:#2e3943;--pipe-edge:#46535f;
+  --shadow:none;color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 var(--f-ui);-webkit-text-size-adjust:100%}
+.mono{font-family:var(--f-mono);font-variant-numeric:tabular-nums}
+b,strong{font-weight:600}
+[hidden]{display:none!important}
+
+/* каркас: на широком экране всё помещается в один экран */
+.app{display:flex;flex-direction:column;gap:10px;max-width:1480px;margin:0 auto;padding-block:12px;
+  padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+@media (min-width:900px) and (min-height:560px){
+  .app{height:100%}
+  .panel{flex:1 1 auto;min-height:0;overflow:auto}
+}
+
+/* шапка */
+.top{display:flex;align-items:center;justify-content:space-between;gap:6px 16px;flex-wrap:wrap}
+.top>div:first-child{flex:1 1 420px;min-width:0}
+.top h1{margin:0;font-size:20px;line-height:1.2;font-weight:700;letter-spacing:-.005em}
+.top p{margin:2px 0 0;font-size:13px;color:var(--ink-2);text-wrap:pretty}
+.top-actions{display:flex;gap:8px;flex-wrap:wrap;max-width:100%}
+.top-actions a{text-decoration:none;display:flex;align-items:center}
+@media(max-width:640px){.top-actions .btn{min-height:44px;padding:6px 8px}}
+.btn{font:500 13px/1.2 var(--f-ui);padding:7px 12px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer}
+.btn:hover{border-color:var(--base)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.quiet{background:transparent}
+.btn:focus-visible,.tab:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+
+/* мнемосхема */
+.scheme-card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:8px 12px 2px;box-shadow:var(--shadow)}
+.eyebrow-svg{font-size:10.5px;font-weight:600;letter-spacing:.06em;fill:var(--muted)}
+.scheme-bar{display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap}
+.eyebrow{font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.legend{display:flex;flex-wrap:wrap;gap:2px 12px;font-size:11.5px;color:var(--ink-2);margin-left:auto}
+.legend span{display:inline-flex;align-items:center;gap:4px}
+.legend svg{flex:none;overflow:visible}
+.scheme{position:relative;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+.scheme svg{display:block;max-width:100%;height:auto;cursor:crosshair;touch-action:pan-y}
+
+/* переключатели */
+.seg{position:relative;display:inline-flex;flex-wrap:wrap;gap:2px;padding:2px;border-radius:8px;background:var(--panel-2);border:1px solid var(--line)}
+.seg input{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}
+.seg label{padding:4px 10px;border-radius:6px;font-size:12.5px;line-height:1.3;color:var(--ink-2);cursor:pointer;user-select:none;white-space:nowrap;flex:1 1 auto;text-align:center}
+.seg label:hover{color:var(--ink)}
+.seg input:checked+label{background:var(--panel);color:var(--ink);font-weight:600;box-shadow:0 0 0 1px var(--line)}
+.seg input:focus-visible+label{outline:2px solid var(--accent);outline-offset:1px}
+.chk{display:inline-flex;align-items:center;gap:6px;font-size:12.5px;color:var(--ink-2);cursor:pointer}
+.chk input{accent-color:var(--accent);margin:0}
+
+/* вкладки-индикаторы */
+.tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.tab{appearance:none;font:inherit;color:var(--ink);text-align:left;cursor:pointer;min-width:0;
+  display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-areas:"name val" "sub sub";align-items:baseline;gap:0 8px;
+  padding:6px 12px 7px;border-radius:10px;border:1px solid var(--line);background:var(--bg-2)}
+.tab:hover{border-color:var(--base)}
+.t-name{grid-area:name;font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.t-num{color:var(--muted);font-family:var(--f-mono);font-weight:500;margin-right:6px}
+.t-val{grid-area:val;font:650 19px/1.25 var(--f-ui);font-variant-numeric:tabular-nums;white-space:nowrap;display:inline-flex;align-items:center;gap:6px}
+.t-sub{grid-area:sub;font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tab[aria-selected="true"]{background:var(--panel);border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+.tab[aria-selected="true"] .t-num{color:var(--accent)}
+.dot{width:9px;height:9px;border-radius:50%;display:inline-block;background:var(--good)}
+.dot.warn{background:var(--warn)}.dot.crit{background:var(--crit)}
+
+/* панель активной вкладки */
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px;box-shadow:var(--shadow)}
+.tabpanel{display:flex;flex-direction:column;gap:14px;height:100%}
+.res{display:flex;flex-direction:column;gap:10px;min-width:0;min-height:0}
+.ctrls{display:flex;flex-direction:column;gap:9px;min-width:0}
+.lead-s{margin:0;font-size:12.5px;color:var(--ink-2)}
+.lead-s b{color:var(--ink)}
+@media (min-width:900px){
+  .tabpanel.split{display:grid;grid-template-columns:320px minmax(0,1fr);gap:22px}
+  .tabpanel.split>.ctrls{order:0;overflow:auto;padding-right:6px;border-right:1px solid var(--line);padding-right:18px}
+  .tabpanel.leakp{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(210px,.72fr) minmax(0,1.35fr);gap:22px}
+}
+@media (max-width:899.98px){
+  .res{order:1}.ctrls{order:2}
+}
+
+/* ползунки */
+.ctl{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:baseline;gap:1px 8px}
+.ctl>label,.ctl>.lbl{font-size:12.5px;font-weight:500;line-height:1.3}
+.ctl>output{font:600 12.5px var(--f-ui);font-variant-numeric:tabular-nums;color:var(--accent);white-space:nowrap}
+.ctl>input[type=range],.ctl>.seg,.ctl>.note{grid-column:1/-1}
+.ctl>.seg{display:flex;margin-top:3px}
+.ctl.row{grid-template-columns:max-content minmax(0,1fr);align-items:center}
+.ctl.row>.seg{grid-column:auto;margin-top:0;justify-self:end;max-width:100%}
+.ctl.row .seg label{padding:4px 9px}
+.ctl.row>.note{grid-column:1/-1}
+.note{font-size:11.5px;color:var(--muted);line-height:1.35}
+.note.x{color:var(--ink-2)}
+.note.x b{color:var(--ink)}
+input[type=range]{-webkit-appearance:none;appearance:none;width:100%;height:20px;margin:0;background:transparent;cursor:pointer}
+input[type=range]::-webkit-slider-runnable-track{height:5px;border-radius:3px;background:linear-gradient(to right,var(--accent) 0,var(--accent) var(--p,50%),var(--grid) var(--p,50%),var(--grid) 100%)}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;margin-top:-6.5px;border-radius:50%;background:var(--panel);border:2px solid var(--accent);box-shadow:0 1px 2px rgba(0,0,0,.25)}
+input[type=range]::-moz-range-track{height:5px;border-radius:3px;background:var(--grid)}
+input[type=range]::-moz-range-progress{height:5px;border-radius:3px;background:var(--accent)}
+input[type=range]::-moz-range-thumb{width:16px;height:16px;border-radius:50%;background:var(--panel);border:2px solid var(--accent)}
+input[type=range]:focus-visible{outline:none}
+input[type=range]:focus-visible::-webkit-slider-thumb{box-shadow:0 0 0 3px var(--panel),0 0 0 5px var(--accent)}
+input[type=range]:focus-visible::-moz-range-thumb{box-shadow:0 0 0 3px var(--panel),0 0 0 5px var(--accent)}
+@media (pointer:coarse){input[type=range]{height:30px}input[type=range]::-webkit-slider-thumb{width:24px;height:24px;margin-top:-9.5px}}
+.ctrls-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:24px}
+.btn.reset{padding:3px 9px;font-size:12px;border-radius:7px;color:var(--accent);border-color:var(--accent)}
+.seed{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--ink-2)}
+.seed .btn{padding:4px 10px}
+
+/* показания */
+.kpis{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.kpi{background:var(--panel-2);border-radius:9px;padding:7px 10px;min-width:0}
+.kpi .k{font-size:11.5px;color:var(--ink-2);line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kpi .v{display:flex;flex-wrap:wrap;align-items:baseline;column-gap:10px;margin-top:1px}
+.kpi .num{font:650 21px/1.2 var(--f-ui);font-variant-numeric:tabular-nums;white-space:nowrap}
+.kpi .num small{font:500 12px var(--f-ui);color:var(--ink-2);margin-left:3px}
+.kpi .n{font-size:11.5px;line-height:1.3;color:var(--muted);min-width:0}
+.status{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:9px;font-weight:600;font-size:13px;line-height:1.35;border:1px solid}
+.status svg{flex:none}
+.status.good{background:var(--good-bg);border-color:var(--good)}.status.good svg{color:var(--good)}
+.status.warn{background:var(--warn-bg);border-color:var(--warn)}.status.warn svg{color:#a87400}
+.status.crit{background:var(--crit-bg);border-color:var(--crit)}.status.crit svg{color:var(--crit)}
+:root[data-theme="dark"] .status.warn svg{color:var(--warn)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .status.warn svg{color:var(--warn)}}
+.chart-head{display:flex;align-items:center;justify-content:space-between;gap:6px 12px;flex-wrap:wrap}
+.cap{font-size:12px;color:var(--ink-2);margin:0}
+.warnbox{font-size:12px;line-height:1.4;background:var(--warn-bg);border:1px solid var(--warn);border-radius:8px;padding:6px 9px;margin:0}
+
+/* графики */
+.chart{position:relative;width:100%;min-width:0}
+.chart.fill{flex:1 1 0;min-height:150px}
+.chart.fill>svg,.chart.fill>.fillbox{position:absolute;left:0;top:0}
+.fillbox{width:100%;height:100%;overflow:auto}
+.chart svg{display:block;overflow:visible;touch-action:pan-y}
+@media (max-width:899.98px),(max-height:559.98px){.chart.fill{flex:none;height:240px}.chart.fill.auto{height:auto}.chart.fill.auto>.fillbox{position:static;height:auto}}
+svg text{font-family:var(--f-ui)}
+.grid{stroke:var(--grid);stroke-width:1}
+.axis,.zero{stroke:var(--base);stroke-width:1}
+.tick{stroke:var(--base);stroke-width:1}
+.tk{font-size:11px;fill:var(--muted);font-variant-numeric:tabular-nums}
+.at{font-size:11.5px;fill:var(--ink-2)}
+.bar{fill:var(--accent)}
+.hl{fill:var(--ink);opacity:.07}
+.ref{stroke:var(--ink);stroke-width:1.25;stroke-dasharray:4 3}
+.ref2{stroke:var(--ink-2);stroke-width:1.25;stroke-dasharray:2 3}
+.vlt,.hlt{font-size:11.5px;font-weight:600;fill:var(--ink);paint-order:stroke;stroke:var(--panel);stroke-width:4px;stroke-linejoin:round;font-variant-numeric:tabular-nums}
+.hlt{fill:var(--crit)}
+.halo{paint-order:stroke;stroke:var(--panel);stroke-width:4px;stroke-linejoin:round}
+.pts circle{fill:var(--accent);fill-opacity:.32}
+.env{stroke:var(--oil);stroke-width:2;fill:none}
+.ln-a{stroke:var(--accent);stroke-width:1.8;fill:none;stroke-linejoin:round}
+.ln-b{stroke:var(--oil);stroke-width:1.8;fill:none;stroke-linejoin:round}
+.pk{fill:var(--accent);stroke:var(--panel);stroke-width:2}
+.lbl{font-size:11px;fill:var(--ink-2)}
+.lbl.strong{fill:var(--ink);font-weight:600}
+.curve{stroke:var(--accent);stroke-width:2;fill:none}
+.cdot{fill:var(--accent);stroke:var(--panel);stroke-width:1.5}
+.cnow{fill:var(--panel);stroke:var(--ink);stroke-width:2.5}
+.kline{stroke:var(--crit);stroke-width:1.25;stroke-dasharray:5 4}
+.band-crit{fill:var(--crit-bg)}
+.pipe{fill:var(--pipe);stroke:var(--pipe-edge);stroke-width:1}
+.sens{fill:var(--panel);stroke:var(--ink-2);stroke-width:1.2}
+.sens.alarm{stroke:var(--accent);stroke-width:2.4}
+.sens.pair{fill:var(--accent);stroke:var(--accent)}
+.relay{stroke:var(--accent);stroke-width:4;stroke-linecap:round;opacity:.9}
+.relay-head{fill:var(--accent);stroke:var(--panel);stroke-width:1.5}
+.valve{fill:var(--panel);stroke:var(--ink);stroke-width:1.5;stroke-linejoin:round}
+.valve.closed{fill:var(--ink)}
+.bs path,.bs circle{fill:none;stroke:var(--ink-2);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.bs text{font-size:11px;fill:var(--ink-2);font-weight:600}
+.bs.on path,.bs.on circle{stroke:var(--accent)}
+.bs.on text{fill:var(--accent);font-weight:700}
+.leak{fill:var(--oil);stroke:var(--panel);stroke-width:1}
+.leak-ring{fill:none;stroke:var(--oil);stroke-width:2;opacity:0;transform-box:fill-box;transform-origin:center}
+.leakG.live .leak-ring{animation:ring 1.3s ease-out infinite}
+@keyframes ring{0%{transform:scale(.5);opacity:.85}100%{transform:scale(2.4);opacity:0}}
+@media (prefers-reduced-motion:reduce){.leakG.live .leak-ring{animation:none}}
+.est{fill:var(--accent)}
+.hov{stroke:var(--ink-2);stroke-dasharray:3 3}
+.span{stroke:var(--pipe-edge);stroke-width:6;stroke-linecap:round}
+.funnel{stroke:var(--base);stroke-dasharray:3 3;fill:none}
+.brk{stroke:var(--ink);stroke-width:1.4;fill:none}
+.keyline-a{stroke:var(--accent);stroke-width:3}
+.keyline-b{stroke:var(--oil);stroke-width:3}
+
+/* вкладка «Утечка» */
+.colhead{display:flex;align-items:center;justify-content:space-between;gap:6px 10px;flex-wrap:wrap;margin-bottom:6px}
+.clock{display:flex;align-items:baseline;gap:4px 10px;flex-wrap:wrap;font-size:12.5px;color:var(--ink-2);margin-bottom:6px}
+.clock b{font:600 26px/1.1 var(--f-mono);color:var(--ink)}
+.tl{list-style:none;margin:0;padding:0}
+.tl li{position:relative;display:grid;grid-template-columns:40px minmax(0,1fr);gap:8px;padding:0 0 9px 20px;font-size:12.5px;line-height:1.38;opacity:.38;transition:opacity .25s}
+.tl li.on{opacity:1}
+.tl li::before{content:"";position:absolute;left:2px;top:4px;width:8px;height:8px;border-radius:50%;border:2px solid var(--base);background:var(--panel)}
+.tl li.on::before{border-color:var(--accent);background:var(--accent)}
+.tl li::after{content:"";position:absolute;left:7px;top:16px;bottom:1px;width:2px;background:var(--grid)}
+.tl li:last-child::after{display:none}
+.tl .t{font:600 12.5px var(--f-mono)}
+.oil{display:flex;flex-direction:column;gap:8px}
+.oil .box{background:var(--panel-2);border-radius:9px;padding:8px 11px}
+.oil .k{font-size:11.5px;color:var(--ink-2)}
+.oil .v{font:650 24px/1.15 var(--f-ui);font-variant-numeric:tabular-nums}
+.oil .n{font-size:11.5px;color:var(--muted);line-height:1.3}
+.oil .saved{background:var(--good-bg)}
+.how{display:flex;flex-direction:column;min-height:0;min-width:0}
+.formula{margin:6px 0 0;font-size:12.5px;line-height:1.45;background:var(--panel-2);border-radius:8px;padding:6px 9px;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+@media (max-width:899.98px){.oil{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.oil .saved{grid-column:1/-1}}
+
+/* разбивка времени и энергобаланс */
+.stack{display:flex;height:24px;border-radius:6px;overflow:hidden;background:var(--panel-2)}
+.stack div{display:flex;align-items:center;justify-content:center;font:600 11.5px var(--f-ui);font-variant-numeric:tabular-nums;color:#fff;white-space:nowrap;overflow:hidden;min-width:0}
+.stack .sa{background:var(--accent)}.stack .sb{background:var(--oil)}.stack .sc{background:var(--gen)}
+.stack-keys{display:flex;flex-wrap:wrap;gap:2px 14px;font-size:11.5px;color:var(--ink-2);margin-top:4px}
+.stack-keys span{display:inline-flex;align-items:center;gap:5px}
+.stack-keys i{width:10px;height:10px;border-radius:3px;display:inline-block}
+.bars{display:flex;flex-direction:column;gap:5px;padding-top:2px}
+.bar-row{display:grid;grid-template-columns:minmax(110px,34%) minmax(0,1fr);gap:10px;align-items:center;font-size:12.5px;line-height:1.25}
+.bar-track{position:relative;height:var(--bt,18px)}
+.bar-fill{height:100%;border-radius:0 5px 5px 0;background:var(--accent);min-width:2px}
+.bar-fill.gen{background:var(--gen)}
+.bar-fill.tot{background:var(--ink-2)}
+.bar-val{position:absolute;top:50%;transform:translateY(-50%);font:600 12px var(--f-ui);font-variant-numeric:tabular-nums;white-space:nowrap;padding:0 6px}
+.bar-val.in{color:#fff}
+.bar-val .muted{color:var(--muted);font-weight:500}
+.bar-val.in .muted{color:rgba(255,255,255,.82)}
+.bars hr{border:0;border-top:1px dashed var(--line);margin:2px 0}
+
+/* мобильный вид: одна вкладка за раз, вкладки прилипают к верху */
+@media (max-width:899.98px),(max-height:559.98px){
+  .tabs{position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:var(--bg);padding-block:6px;margin-block:-6px}
+}
+@media (max-width:640px){
+  .tabs{gap:6px}
+  .tab{padding:6px 8px;grid-template-columns:minmax(0,1fr);grid-template-areas:"name" "val"}
+  .t-sub,.t-num,.legend,.t-long{display:none}
+  .kpi .k{white-space:normal}
+  .t-name{font-size:12px}
+  .t-val{font-size:16px}
+  .top h1{font-size:18px}
+  .kpi .num{font-size:18px}
+}
+
+/* невысокий экран: всё то же, только плотнее */
+@media (min-width:900px) and (max-height:720px){
+  .app{gap:8px;padding-block:8px}
+  .top h1{font-size:18px}
+  .top p{font-size:12.5px;margin-top:1px}
+  .scheme-card{padding-top:6px}
+  .tab{padding:5px 12px 6px}
+  .t-val{font-size:18px}
+  .panel{padding:10px 14px}
+  .tabpanel{gap:10px}
+  .tabpanel.split{gap:20px}
+  .res{gap:8px}
+  .ctrls{gap:5px}
+  .kpi{padding:6px 10px}
+  .kpi .num{font-size:19px}
+  .chart.fill{min-height:110px}
+  input[type=range]{height:18px}
+  .clock b{font-size:23px}
+  .oil .v{font-size:21px}
+  .oil .box{padding:6px 10px}
+  .tl li{padding-bottom:7px}
+}
+
+/* окно «Как устроена модель» */
+dialog{border:1px solid var(--line);border-radius:14px;padding:0;background:var(--panel);color:var(--ink);width:min(760px,calc(100vw - 32px));max-height:min(86vh,900px)}
+dialog::backdrop{background:rgba(8,14,20,.55)}
+.dlg-head{position:sticky;top:0;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 18px;background:var(--panel);border-bottom:1px solid var(--line)}
+.dlg-head h2{margin:0;font-size:18px}
+.dlg-body{padding:6px 18px 18px;font-size:14px;line-height:1.55}
+.dlg-body h3{font-size:14.5px;margin:16px 0 4px}
+.dlg-body p{margin:0 0 8px;color:var(--ink-2);max-width:70ch}
+.dlg-body ol{margin:0 0 8px;padding-left:20px;color:var(--ink-2)}
+.tbl-wrap{overflow-x:auto}
+table.data{border-collapse:collapse;font-size:13px;width:100%;min-width:300px}
+table.data th,table.data td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+table.data th{font-weight:600;color:var(--ink-2)}
+#tip{position:fixed;left:0;top:0;z-index:50;pointer-events:none;background:var(--ink);color:var(--bg);font-size:calc(12.5px * var(--z,1));line-height:1.4;padding:6px 9px;border-radius:7px;max-width:calc(240px * var(--z,1));opacity:0;transition:opacity .12s;font-variant-numeric:tabular-nums}
+#tip.on{opacity:1}
+</style>
+
+<div class="app" lang="ru">
+  <header class="top">
+    <div>
+      <h1>Симулятор поиска утечек</h1>
+      <p>Акустические датчики без батареек на участке нефтепровода 10 км. Нажмите на трубу — система найдёт трещину; во вкладках меняйте исходные данные расчётов.</p>
+    </div>
+    <div class="top-actions">
+      <a class="btn" id="downloadModel" href="index.html" download="leak-simulator.html">Скачать HTML</a>
+      <script>
+        if (location.protocol === 'file:') document.getElementById('downloadModel').remove();
+      </script>
+      <button class="btn" id="openAbout" type="button">Как устроена модель</button>
+    </div>
+  </header>
+
+  <section class="scheme-card" aria-label="Мнемосхема участка">
+    <div class="scheme-bar">
+      <div class="seg" role="radiogroup" aria-label="Размер повреждения">
+        <input type="radio" name="leak" id="lk-micro" value="micro" data-key="leak" checked><label for="lk-micro">Микротрещина 10 мм²</label>
+        <input type="radio" name="leak" id="lk-crack" value="crack" data-key="leak"><label for="lk-crack">Трещина 80 мм²</label>
+      </div>
+      <button class="btn primary" id="rndLeak" type="button">Случайное место</button>
+      <button class="btn" id="replay" type="button">Повторить</button>
+      <div class="legend" aria-hidden="true">
+        <span><svg width="10" height="10" viewBox="0 0 10 10"><circle class="sens" cx="5" cy="5" r="3.5"/></svg>датчик</span>
+        <span><svg width="11" height="13" viewBox="0 0 12 14"><path class="leak" d="M6 0C11 6 11 13 6 13C1 13 1 6 6 0Z"/></svg>трещина</span>
+        <span><svg width="11" height="9" viewBox="0 0 12 10"><path class="est" d="M1 1H11L6 9Z"/></svg>вычислено</span>
+        <span><svg width="15" height="11" viewBox="0 0 16 12"><path class="valve" d="M2 1L14 11V1L2 11Z"/></svg>задвижка</span>
+        <span><svg width="13" height="13" viewBox="0 0 14 14"><path d="M2 13L7 3L12 13M4 9H10" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>базовая станция</span>
+        <span><svg width="16" height="6" viewBox="0 0 18 6"><line class="relay" x1="2" x2="16" y1="3" y2="3"/></svg>путь сигнала</span>
+      </div>
+    </div>
+    <div id="scheme" class="scheme"></div>
+  </section>
+
+  <nav class="tabs" role="tablist" aria-label="Разделы модели">
+    <button class="tab" role="tab" id="tab-leak" aria-controls="p-leak" aria-selected="true" type="button">
+      <span class="t-name"><span class="t-num">1</span>Утечка</span><span class="t-val" id="kv-leak">—</span><span class="t-sub" id="ks-leak">нажмите на трубу</span>
+    </button>
+    <button class="tab" role="tab" id="tab-acc" aria-controls="p-acc" aria-selected="false" tabindex="-1" type="button">
+      <span class="t-name"><span class="t-num">2</span>Точность</span><span class="t-val" id="kv-acc">—</span><span class="t-sub">средняя ошибка места</span>
+    </button>
+    <button class="tab" role="tab" id="tab-time" aria-controls="p-time" aria-selected="false" tabindex="-1" type="button">
+      <span class="t-name"><span class="t-num">3</span>Время<span class="t-long"> сигнала</span></span><span class="t-val" id="kv-time">—</span><span class="t-sub">в среднем до диспетчера</span>
+    </button>
+    <button class="tab" role="tab" id="tab-en" aria-controls="p-en" aria-selected="false" tabindex="-1" type="button">
+      <span class="t-name"><span class="t-num">4</span>Энергия</span><span class="t-val"><span class="dot" id="kd-en"></span><span id="kv-en">—</span></span><span class="t-sub" id="ks-en">запас по энергии</span>
+    </button>
+  </nav>
+
+  <main class="panel">
+    <!-- 1. УТЕЧКА -->
+    <section class="tabpanel leakp" id="p-leak" role="tabpanel" aria-labelledby="tab-leak">
+      <div>
+        <div class="colhead"><span class="eyebrow">Хронология</span><span class="note" id="speed"></span></div>
+        <div class="clock"><span>С появления трещины</span><b id="clk">0:00</b></div>
+        <ol class="tl" id="tl"></ol>
+      </div>
+      <div>
+        <div class="colhead"><span class="eyebrow">Нефть</span></div>
+        <div class="oil">
+          <div class="box"><div class="k">Вытекло при акустической системе</div><div class="v" id="oilSys">—</div><div class="n" id="oilSysN"></div></div>
+          <div class="box"><div class="k">Вытекло бы без неё</div><div class="v" id="oilBase">—</div><div class="n" id="oilBaseN"></div></div>
+          <div class="box saved"><div class="k">Сбережено</div><div class="v" id="oilSaved">—</div><div class="n" id="oilSavedN"></div></div>
+        </div>
+      </div>
+      <div class="how">
+        <div class="colhead">
+          <span class="eyebrow">Как пара датчиков нашла место</span>
+          <div class="seg" role="radiogroup" aria-label="Что показать">
+            <input type="radio" name="vLeak" id="vl-corr" value="corr" checked><label for="vl-corr">Корреляция</label>
+            <input type="radio" name="vLeak" id="vl-env" value="env"><label for="vl-env">Записи шума</label>
+            <input type="radio" name="vLeak" id="vl-mag" value="mag"><label for="vl-mag">Под лупой</label>
+          </div>
+        </div>
+        <label class="chk" id="envShiftWrap" hidden><input type="checkbox" id="envShift"> совместить записи сдвигом на Δt</label>
+        <div class="chart fill" id="chLeak"></div>
+        <p class="formula" id="calcLine"></p>
+      </div>
+    </section>
+
+    <!-- 2. ТОЧНОСТЬ -->
+    <section class="tabpanel split" id="p-acc" role="tabpanel" aria-labelledby="tab-acc" hidden>
+      <div class="ctrls">
+        <div class="ctrls-head"><span class="eyebrow">Исходные данные</span><button class="btn reset" type="button" title="Вернуть значения из исследовательской работы" hidden>↺ Как в работе</button></div>
+        <div class="ctl"><label for="inS1">Расстояние между датчиками S</label><output data-out="S">200 м</output>
+          <input type="range" id="inS1" data-key="S" min="100" max="500" step="10" value="200"></div>
+        <div class="ctl"><label for="inV">Скорость звука в трубе v</label><output data-out="v">5000 м/с</output>
+          <input type="range" id="inV" data-key="v" min="4000" max="6000" step="100" value="5000"></div>
+        <div class="ctl"><label for="inEps">Неточность скорости звука ε</label><output data-out="eps">±2 %</output>
+          <input type="range" id="inEps" data-key="eps" min="0" max="5" step="0.5" value="2"></div>
+        <div class="ctl"><label for="inClk">Уход часов каждого датчика</label><output data-out="clock">±0,25 мс</output>
+          <input type="range" id="inClk" data-key="clock" min="0" max="1" step="0.05" value="0.25"></div>
+        <div class="ctl"><label for="inSig">Ошибка поиска пика корреляции</label><output data-out="sigma">0,10 мс</output>
+          <input type="range" id="inSig" data-key="sigma" min="0" max="0.3" step="0.01" value="0.1"></div>
+        <div class="ctl row"><span class="lbl" id="lbTr">Утечек</span>
+          <div class="seg" role="radiogroup" aria-labelledby="lbTr">
+            <input type="radio" name="trials" id="tr1" value="1000" data-key="trials"><label for="tr1">1 000</label>
+            <input type="radio" name="trials" id="tr2" value="10000" data-key="trials"><label for="tr2">10 000</label>
+            <input type="radio" name="trials" id="tr3" value="100000" data-key="trials" checked><label for="tr3">100 000</label>
+          </div></div>
+      </div>
+      <div class="res">
+        <p class="lead-s">Метод Монте-Карло: <b><span data-out="trialsTxt">100 000</span> случайных утечек</b> между двумя датчиками, место каждой — по формуле X = (S − v·Δt)/2.</p>
+        <div class="kpis">
+          <div class="kpi"><div class="k">Средняя ошибка</div><div class="v"><span class="num"><span id="accMean">—</span><small>м</small></span></div></div>
+          <div class="kpi"><div class="k">У 95 % утечек не больше</div><div class="v"><span class="num"><span id="accP95">—</span><small>м</small></span></div></div>
+          <div class="kpi"><div class="k">Наибольшая (самая редкая)</div><div class="v"><span class="num"><span id="accMax">—</span><small>м</small></span></div></div>
+        </div>
+        <div class="chart-head">
+          <div class="seg" role="radiogroup" aria-label="Вид графика">
+            <input type="radio" name="vAcc" id="va-hist" value="hist" checked><label for="va-hist">Как часто встречается ошибка</label>
+            <input type="radio" name="vAcc" id="va-scat" value="scat"><label for="va-scat">Ошибка по месту трещины</label>
+          </div>
+          <div class="seed"><span>Серия <b id="seedVal">№ 2026</b></span><button class="btn" id="newSeed" type="button">Другая серия</button></div>
+        </div>
+        <div class="chart fill" id="chAcc"></div>
+        <p class="cap" id="accCap"></p>
+      </div>
+    </section>
+
+    <!-- 3. ВРЕМЯ -->
+    <section class="tabpanel split" id="p-time" role="tabpanel" aria-labelledby="tab-time" hidden>
+      <div class="ctrls">
+        <div class="ctrls-head"><span class="eyebrow">Исходные данные</span><button class="btn reset" type="button" title="Вернуть значения из исследовательской работы" hidden>↺ Как в работе</button></div>
+        <div class="ctl"><label for="inT1">Датчик включается раз в</label><output data-out="T">5 с</output>
+          <input type="range" id="inT1" data-key="T" min="1" max="15" step="0.5" value="5">
+          <div class="note x" data-note="Ten"></div></div>
+        <div class="ctl"><label for="inM">Включений подряд до тревоги</label><output data-out="m">3</output>
+          <input type="range" id="inM" data-key="m" min="1" max="5" step="1" value="3"></div>
+        <div class="ctl"><label for="inS2">Расстояние между датчиками</label><output data-out="S">200 м</output>
+          <input type="range" id="inS2" data-key="S" min="100" max="500" step="10" value="200">
+          <div class="note" data-note="N">на участке 10 км — 50 датчиков</div></div>
+        <div class="ctl row"><span class="lbl" id="lbB">Базовых станций</span>
+          <div class="seg" role="radiogroup" aria-labelledby="lbB">
+            <input type="radio" name="bases" id="bs1r" value="1" data-key="bases"><label for="bs1r">1</label>
+            <input type="radio" name="bases" id="bs2r" value="2" data-key="bases" checked><label for="bs2r">2</label>
+            <input type="radio" name="bases" id="bs3r" value="3" data-key="bases"><label for="bs3r">3</label>
+          </div>
+          <div class="note" data-note="bases">на обоих концах участка, как в работе</div></div>
+      </div>
+      <div class="res">
+        <p class="lead-s">Разыграно <b><span data-out="trialsTxt">100 000</span> утечек</b> в случайных местах участка и в случайный момент работы датчиков.</p>
+        <div class="kpis">
+          <div class="kpi"><div class="k">В среднем</div><div class="v"><span class="num"><span id="tMean">—</span><small>с</small></span><span class="n" id="tMeanN"></span></div></div>
+          <div class="kpi"><div class="k">У 95 % утечек не дольше</div><div class="v"><span class="num"><span id="tP95">—</span><small>с</small></span><span class="n" id="tP95N"></span></div></div>
+          <div class="kpi"><div class="k">Дольше всего</div><div class="v"><span class="num"><span id="tMax">—</span><small>с</small></span><span class="n" id="tMaxN"></span></div></div>
+        </div>
+        <div><div class="stack" id="tStack"></div><div class="stack-keys" id="tStackKeys"></div></div>
+        <div class="chart fill" id="chTime"></div>
+        <p class="warnbox" id="chainWarn" hidden></p>
+      </div>
+    </section>
+
+    <!-- 4. ЭНЕРГИЯ -->
+    <section class="tabpanel split" id="p-en" role="tabpanel" aria-labelledby="tab-en" hidden>
+      <div class="ctrls">
+        <div class="ctrls-head"><span class="eyebrow">Исходные данные</span><button class="btn reset" type="button" title="Вернуть значения из исследовательской работы" hidden>↺ Как в работе</button></div>
+        <div class="ctl"><label for="inP">Мощность пьезоэлемента</label><output data-out="P">1,20 мВт</output>
+          <input type="range" id="inP" data-key="P" min="0.05" max="2.5" step="0.05" value="1.2">
+          <div class="note">у других авторов — от десятков мкВт до 2,18 мВт</div></div>
+        <div class="ctl"><label for="inT2">Датчик включается раз в</label><output data-out="T">5 с</output>
+          <input type="range" id="inT2" data-key="T" min="1" max="15" step="0.5" value="5">
+          <div class="note x" data-note="Ttime"></div></div>
+        <div class="ctl row"><span class="lbl" id="lbAgg" title="Данные датчиков цепочки идут к базовой станции одним общим пакетом или каждый своим">Пакет данных</span>
+          <div class="seg" role="radiogroup" aria-labelledby="lbAgg">
+            <input type="radio" name="agg" id="ag1" value="1" data-key="agg" checked><label for="ag1">общий</label>
+            <input type="radio" name="agg" id="ag0" value="0" data-key="agg"><label for="ag0">у каждого свой</label>
+          </div></div>
+        <div class="ctl row"><span class="lbl" id="lbBad">Связь</span>
+          <div class="seg" role="radiogroup" aria-labelledby="lbBad">
+            <input type="radio" name="bad" id="bd0" value="0" data-key="bad" checked><label for="bd0">нормальная</label>
+            <input type="radio" name="bad" id="bd1" value="1" data-key="bad"><label for="bd1">плохая</label>
+          </div></div>
+        <div class="ctl"><span class="lbl" id="lbSess">Плановый сеанс связи раз в</span>
+          <div class="seg" role="radiogroup" aria-labelledby="lbSess">
+            <input type="radio" name="sess" id="ss5" value="5" data-key="sess"><label for="ss5">5 мин</label>
+            <input type="radio" name="sess" id="ss15" value="15" data-key="sess" checked><label for="ss15">15 мин</label>
+            <input type="radio" name="sess" id="ss30" value="30" data-key="sess"><label for="ss30">30 мин</label>
+            <input type="radio" name="sess" id="ss60" value="60" data-key="sess"><label for="ss60">1 ч</label>
+          </div></div>
+        <div class="ctl row"><span class="lbl" id="lbC">Суперконденсатор</span>
+          <div class="seg" role="radiogroup" aria-labelledby="lbC">
+            <input type="radio" name="C" id="c10" value="10" data-key="C"><label for="c10">10 Ф</label>
+            <input type="radio" name="C" id="c25" value="25" data-key="C" checked><label for="c25">25 Ф</label>
+            <input type="radio" name="C" id="c50" value="50" data-key="C"><label for="c50">50 Ф</label>
+          </div></div>
+      </div>
+      <div class="res">
+        <div class="status good" id="enStatus" role="status"></div>
+        <div class="kpis">
+          <div class="kpi"><div class="k">Расход за сутки</div><div class="v"><span class="num"><span id="enUse">—</span><small>мВт·ч</small></span><span class="n" id="enGenN"></span></div></div>
+          <div class="kpi"><div class="k">Нужна мощность от</div><div class="v"><span class="num"><span id="enPmin">—</span><small>мВт</small></span><span class="n">меньше — дефицит</span></div></div>
+          <div class="kpi"><div class="k">Без вибрации продержится</div><div class="v"><span class="num"><span id="enCap">—</span><small>сут</small></span><span class="n" id="enCapN"></span></div></div>
+        </div>
+        <div class="chart-head">
+          <div class="seg" role="radiogroup" aria-label="Вид графика">
+            <input type="radio" name="vEn" id="ve-bal" value="bal" checked><label for="ve-bal">Расход и выработка</label>
+            <input type="radio" name="vEn" id="ve-trade" value="trade"><label for="ve-trade">Быстрее или экономнее</label>
+          </div>
+          <p class="cap" id="enCap2"></p>
+        </div>
+        <div class="chart fill" id="chEn"></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<dialog id="about" aria-labelledby="aboutH" lang="ru">
+  <div class="dlg-head"><h2 id="aboutH">Как устроена модель</h2><button class="btn" id="closeAbout" type="button">Закрыть</button></div>
+  <div class="dlg-body">
+    <p>Модель к исследовательской работе «Разработка энергонезависимых акустических датчиков для обнаружения утечек на нефтепроводах Крайнего Севера». Все расчёты выполняются на вашем устройстве, данные никуда не отправляются. Значения по умолчанию взяты из главы 3 работы.</p>
+    <h3>Как пользоваться</h3>
+    <ol>
+      <li>Нажмите на трубу на мнемосхеме: появится трещина, и модель в ускоренном времени покажет, как система её найдёт.</li>
+      <li>Откройте вкладки «Точность», «Время сигнала» и «Энергия» и меняйте исходные данные ползунками — результаты пересчитываются сразу.</li>
+      <li>Кнопка «↺ Как в работе» над ползунками возвращает исходные значения.</li>
+    </ol>
+    <h3>Место утечки</h3>
+    <p>Датчик слушает ультразвук трещины (20–100 кГц) и записывает его громкость — огибающую — в течение 1 с с частотой 2 кГц, это около 2 кбайт. Записи двух соседних датчиков сдвинуты на время Δt: к дальнему датчику звук идёт дольше. Сдвиг находят взаимной корреляцией, а расстояние от первого датчика до трещины — по формуле <b>X = (S − v·Δt)/2</b> (формула 1 работы).</p>
+    <p>В моделировании настоящая скорость звука отличается от принятой на случайную величину до ±ε, часы каждого датчика уходят на случайную величину до ±δ, а поиск пика корреляции ошибается со среднеквадратичным отклонением σ. Наибольшая ошибка без учёта корреляции: <b>δX = (|S − 2X|·ε + v·δt)/2</b>, где δt = 2δ; для трещины у датчика это формула 2 работы.</p>
+    <h3>Время до сигнала диспетчеру</h3>
+    <p>t = t<sub>обн</sub> + t<sub>места</sub> + n·(T + 0,05 с). Обнаружение: ожидание ближайшего включения (от 0 до T) и ещё (m − 1)·T на подтверждения. Определение места: ожидание включения соседа (от 0 до T), совместная запись 1 с, передача записи (8 пакетов по 0,3 с) и расчёт 0,5 с. Передача по цепочке: n переходов до ближайшей базовой станции, каждый занимает период T и 0,05 с на само сообщение. После сигнала на остановку перекачки и закрытие задвижек отводится 2,5 мин.</p>
+    <h3>Энергия за сутки</h3>
+    <p>E = E<sub>сон</sub> + E<sub>прослушивание</sub> + E<sub>эфир</sub> + E<sub>приём</sub> + E<sub>передача</sub>; запас k = E<sub>выр</sub>/E, где E<sub>выр</sub> = P·24 ч. Если пакет данных у каждого датчика свой, ближайший к базовой станции датчик передаёт пакеты всей своей цепочки; при общем пакете каждый датчик дописывает в него свои 3 байта и передаёт его дальше один раз; базовые станции на обоих концах делят участок на две цепочки по 25 датчиков. Суперконденсатор отдаёт E = C·(U₁² − U₂²)/2 при разряде от 2,7 до 1,5 В; около 15 % этой энергии теряет преобразователь напряжения.</p>
+    <h3>Нефть</h3>
+    <p>Расход через трещину Q = μ·A·√(2ΔP/ρ) (формула 7 работы). Без акустической системы трещину 80 мм² заметит контроль по давлению через 15 мин, а микротрещину 10 мм² по давлению не видно — её найдут при облёте трассы через сутки.</p>
+    <h3>Исходные данные</h3>
+    <div class="tbl-wrap"><table class="data">
+      <tr><th>Параметр</th><th>Значение</th></tr>
+      <tr><td>Сон микроконтроллера и радиомодуля</td><td>0,05 мВт</td></tr>
+      <tr><td>Звуковой канал (2 операционных усилителя)</td><td>0,4 мВт, включён 0,5 с из каждых T</td></tr>
+      <tr><td>Проверка эфира</td><td>15 мВт × 5 мс раз в T</td></tr>
+      <tr><td>Приём пакета</td><td>15 мВт: 1 с (общий пакет), 0,2 с (у каждого свой), 2,2 с (плохая связь)</td></tr>
+      <tr><td>Передача пакета</td><td>150 мВт: 0,3 с (общий пакет), 0,1 с (у каждого свой), 1,5 с (плохая связь)</td></tr>
+      <tr><td>Нефть</td><td>μ = 0,62; ΔP = 5 МПа; ρ = 850 кг/м³</td></tr>
+    </table></div>
+    <p style="margin-top:10px">Случайные числа берутся из генератора с номером серии: при тех же параметрах и той же серии результат повторяется в точности. Средние значения от серии к серии почти не меняются, а наибольшая ошибка — это самая редкая из 100 000 утечек, поэтому она немного меняется.</p>
+  </div>
+</dialog>
+<div id="tip" role="tooltip"></div>
+
+<script>
+(function () {
+'use strict';
+var $ = function (id) { return document.getElementById(id); };
+var qa = function (sel) { return Array.prototype.slice.call(document.querySelectorAll(sel)); };
+
+/* ===== Исходные данные (как в главе 3 работы) ===== */
+var LSEC = 10000;                       // длина участка, м
+var T_LOC = 1.0 + 8 * 0.3 + 0.5;        // запись 1 с + передача 2 кбайт (8 пакетов по 0,3 с) + расчёт 0,5 с
+var T_VALVE = 150;                      // остановка перекачки и закрытие задвижек, с (принято)
+var RHO = 0.85;                         // плотность нефти, кг/л
+var QK = 0.62 * Math.sqrt(2 * 5e6 / 850); // Q [м³/с] = QK · A [м²]
+var LEAKS = {
+  micro: { A: 10, name: 'Микротрещина', base: 86400, baseN: 'по давлению не видна — найдут облётом через сутки' },
+  crack: { A: 80, name: 'Трещина', base: 900, baseN: 'контроль по давлению заметит через 15 минут' }
+};
+var DEF = { S: 200, v: 5000, eps: 2, clock: 0.25, sigma: 0.1, trials: 100000, seed: 2026, T: 5, m: 3, bases: 2, agg: 1, bad: 0, sess: 15, P: 1.2, C: 25, leak: 'micro' };
+var st = Object.assign({}, DEF);
+
+/* ===== Форматирование чисел по-русски ===== */
+function fmt(x, d) {
+  d = d || 0;
+  if (!isFinite(x)) return '—';
+  var s = Math.abs(x).toFixed(d), p = s.split('.'), i = p[0];
+  if (i.length > 4) i = i.replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+  return (x < 0 && Number(s) !== 0 ? '−' : '') + i + (p[1] ? ',' + p[1] : '');
+}
+function fmtM(x) { return x < 10 ? fmt(x, 2) : x < 100 ? fmt(x, 1) : fmt(x, 0); }
+function fmtE(x) { return x < 10 ? fmt(x, 2) : x < 100 ? fmt(x, 1) : fmt(x, 0); }
+function mmss(s) { var r = Math.round(s); return Math.floor(r / 60) + ':' + ('0' + r % 60).slice(-2); }
+function dur(s) { var r = Math.round(s); if (r < 60) return r + ' с'; var m = Math.floor(r / 60), q = r % 60; return m + ' мин' + (q ? ' ' + q + ' с' : ''); }
+function tons(kg) { var t = kg / 1000; return t < 0.995 ? fmt(t, 2) : t < 9.95 ? fmt(t, 1) : fmt(t, 0); }
+function plural(n, a, b, c) { n = Math.abs(Math.round(n)) % 100; var d = n % 10; if (n > 10 && n < 20) return c; if (d > 1 && d < 5) return b; if (d === 1) return a; return c; }
+function times(r) { var d = r < 10 ? 1 : 0, s = fmt(r, d); return 'в ' + s + ' ' + (d ? 'раза' : plural(Math.round(r), 'раз', 'раза', 'раз')); }
+
+/* ===== Генератор случайных чисел с номером серии ===== */
+function rng(seed) {
+  var a = (seed >>> 0) || 1;
+  return function () {
+    a = (a + 0x6D2B79F5) >>> 0;
+    var t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function gaussian(r) {
+  var spare = null;
+  return function () {
+    if (spare !== null) { var q = spare; spare = null; return q; }
+    var u, v, s;
+    do { u = 2 * r() - 1; v = 2 * r() - 1; s = u * u + v * v; } while (s >= 1 || s === 0);
+    var k = Math.sqrt(-2 * Math.log(s) / s);
+    spare = v * k; return u * k;
+  };
+}
+function pct(sorted, q) {
+  var n = sorted.length; if (!n) return 0;
+  var h = (n - 1) * q, lo = Math.floor(h), hi = Math.min(n - 1, lo + 1);
+  return sorted[lo] + (h - lo) * (sorted[hi] - sorted[lo]);
+}
+
+/* ===== Шкалы графиков ===== */
+function niceStep(range, n) {
+  if (!(range > 0)) return 1;
+  var raw = range / Math.max(1, n), p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p;
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * p;
+}
+function niceRound(raw) {
+  var p = Math.pow(10, Math.floor(Math.log10(raw))), f = raw / p, c = [1, 2, 2.5, 5, 10], best = 1, bd = Infinity;
+  c.forEach(function (m) { var d = Math.abs(Math.log(f / m)); if (d < bd) { bd = d; best = m; } });
+  return best * p;
+}
+function niceCeil(v, n) { var s = niceStep(v, n || 4); return Math.ceil(v / s - 1e-9) * s; }
+function decs(x) { for (var d = 0; d < 7; d++) { var y = x * Math.pow(10, d); if (Math.abs(y - Math.round(y)) < 1e-7) return d; } return 7; }
+function ticks(a, b, s) { var out = [], i0 = Math.ceil(a / s - 1e-9), i1 = Math.floor(b / s + 1e-9); for (var i = i0; i <= i1; i++) out.push(i * s); return out; }
+
+/* ===== Датчики и базовые станции ===== */
+function nSens(S) { return Math.max(2, Math.round(LSEC / S)); }
+function basesIdx(N, B) { return B === 1 ? [0] : B === 2 ? [0, N + 1] : [0, (N + 1) / 2, N + 1]; }
+function basesM(B) { return B === 1 ? [0] : B === 2 ? [0, LSEC] : [0, LSEC / 2, LSEC]; }
+function baseName(j) { return 'БС-' + (j + 1); }
+function route(i, N, B) {
+  var bp = basesIdx(N, B), best = 0, h = Infinity;
+  for (var j = 0; j < bp.length; j++) { var d = Math.abs(i - bp[j]); if (d < h - 1e-9) { h = d; best = j; } }
+  return { hops: Math.max(1, Math.ceil(h - 1e-9)), base: best };
+}
+var hopsCache = {};
+function hopsTable(N, B) {
+  var key = N + ':' + B; if (hopsCache[key]) return hopsCache[key];
+  var t = new Int32Array(N + 1), mx = 0, sum = 0;
+  for (var i = 1; i <= N; i++) { t[i] = route(i, N, B).hops; if (t[i] > mx) mx = t[i]; sum += t[i]; }
+  return (hopsCache[key] = { t: t, max: mx, mean: sum / N });
+}
+
+/* ===== Монте-Карло: точность места ===== */
+var ACC = null;
+function computeAcc(quick) {
+  var N = quick ? Math.min(st.trials, 20000) : st.trials;
+  var S = st.S, v0 = st.v, e = st.eps / 100, c = st.clock / 1000, sg = st.sigma / 1000;
+  var r = rng(st.seed), g = gaussian(r);
+  var err = new Float64Array(N), NS = Math.min(N, 1500), px = new Float64Array(NS), py = new Float64Array(NS);
+  var sum = 0, mx = 0;
+  for (var i = 0; i < N; i++) {
+    var X = r() * S;                                  // место трещины от первого датчика
+    var vt = v0 * (1 + (2 * r() - 1) * e);            // настоящая скорость звука
+    var c1 = (2 * r() - 1) * c, c2 = (2 * r() - 1) * c; // уход часов двух датчиков
+    var dt = (S - 2 * X) / vt + (c2 - c1) + g() * sg; // измеренная задержка
+    var er = Math.abs((S - v0 * dt) / 2 - X);         // ошибка формулы (1)
+    err[i] = er; sum += er; if (er > mx) mx = er;
+    if (i < NS) { px[i] = X; py[i] = er; }
+  }
+  err.sort();
+  ACC = { n: N, mean: sum / N, p50: pct(err, 0.5), p95: pct(err, 0.95), max: mx, err: err, px: px, py: py, S: S, e: e, dtb: 2 * c, v0: v0 };
+}
+
+/* ===== Монте-Карло: время до сигнала ===== */
+var TIME = null;
+function computeTime(quick) {
+  var N = quick ? Math.min(st.trials, 20000) : st.trials;
+  var T = st.T, m = st.m, Ns = nSens(st.S), ht = hopsTable(Ns, st.bases), hop = T + 0.05;
+  var r = rng(st.seed + 101), t = new Float64Array(N), sd = 0, sl = 0, sh = 0, mx = 0;
+  for (var i = 0; i < N; i++) {
+    var idx = 1 + Math.floor(r() * Ns);
+    var td = r() * T + (m - 1) * T;
+    var tl = r() * T + T_LOC;
+    var tr = ht.t[idx] * hop;
+    var tt = td + tl + tr;
+    t[i] = tt; sd += td; sl += tl; sh += tr; if (tt > mx) mx = tt;
+  }
+  t.sort();
+  TIME = { n: N, mean: (sd + sl + sh) / N, det: sd / N, loc: sl / N, relay: sh / N, p95: pct(t, 0.95), max: mx, t: t, Ns: Ns, hopsMax: ht.max, hopsMean: ht.mean };
+}
+function meanTimeA(T, s) {
+  s = s || st;
+  var ht = hopsTable(nSens(s.S), s.bases);
+  return T / 2 + (s.m - 1) * T + T / 2 + T_LOC + ht.mean * (T + 0.05);
+}
+
+/* ===== Энергобаланс за сутки ===== */
+function energy(s) {
+  var T = s.T, sess = 1440 / s.sess, chain = hopsTable(nSens(s.S), s.bases).max;
+  var tau = s.bad ? 1.5 : (s.agg ? 0.3 : 0.1), rxw = s.bad ? 2.2 : (s.agg ? 1.0 : 0.2);
+  var txc = s.agg ? sess : sess * chain, rxc = s.agg ? sess : sess * (chain - 1);
+  var parts = {
+    sleep: 0.05 * 24,
+    listen: 0.4 * Math.min(1, 0.5 / T) * 24,
+    cad: 15 * 0.005 * (86400 / T) / 3600,
+    rx: 15 * rxw * rxc / 3600,
+    tx: 150 * tau * txc / 3600
+  };
+  var total = parts.sleep + parts.listen + parts.cad + parts.rx + parts.tx, gen = s.P * 24;
+  return { parts: parts, total: total, gen: gen, k: gen / total, pmin: total / 24, txc: txc, rxc: rxc, tau: tau, rxw: rxw, chain: chain };
+}
+function capDays(E) { return st.C * (2.7 * 2.7 - 1.5 * 1.5) / 2 * 0.85 / (E.total * 3.6); } // 15 % теряет преобразователь
+
+/* ===== Одна утечка на схеме ===== */
+var LEAK = { X: 6730, seed: 1 }, DISP = null, TAU = Infinity, animRaf = 0, tapN = 1, SG = null, EV = [];
+var ACTIVE = 'leak', VIEW = { leak: 'corr', acc: 'hist', en: 'bal' }, ENV_SHIFT = false;
+function simulate(Xg, seed) {
+  var N = nSens(st.S), Sp = LSEC / N;
+  var pos = function (i) { return (i - 0.5) * Sp; };
+  var X = Math.min(pos(N) - 0.5, Math.max(pos(1) + 0.5, Xg));
+  var k = Math.max(1, Math.min(N - 1, Math.floor(X / Sp + 0.5)));
+  var d1 = X - pos(k), a = d1 <= Sp / 2 ? k : k + 1;
+  var r = rng(seed * 7919 + 13), g = gaussian(r);
+  var e = st.eps / 100, c = st.clock / 1000, v0 = st.v;
+  var vt = v0 * (1 + (2 * r() - 1) * e);
+  var c1 = (2 * r() - 1) * c, c2 = (2 * r() - 1) * c;
+  var t1 = d1 / vt, t2 = (Sp - d1) / vt;
+  // огибающая ультразвукового шума трещины: сумма колебаний 2–160 Гц со случайными фазами
+  var K = 48, fr = [], ph = [], am = [], ss = 0, j;
+  for (j = 0; j < K; j++) { fr.push(2 + r() * 158); ph.push(r() * 2 * Math.PI); am.push(1 / Math.sqrt(1 + fr[j] / 25)); ss += am[j] * am[j] / 2; }
+  var norm = 0.3 / Math.sqrt(ss);
+  var FS = 2000, NR = 2000;                       // 1 с записи при 2 кГц ≈ 2 кбайт
+  var a1 = Math.exp(-0.003 * d1), a2 = Math.exp(-0.003 * (Sp - d1)), sn = 0.04;
+  var rec1 = new Float64Array(NR), rec2 = new Float64Array(NR);
+  for (var n = 0; n < NR; n++) {
+    var tt = n / FS, s1 = 0, s2 = 0;
+    for (j = 0; j < K; j++) {
+      var w = 2 * Math.PI * fr[j];
+      s1 += am[j] * Math.sin(w * (tt - t1 - c1) + ph[j]);
+      s2 += am[j] * Math.sin(w * (tt - t2 - c2) + ph[j]);
+    }
+    rec1[n] = a1 * (1 + norm * s1) + sn * g();
+    rec2[n] = a2 * (1 + norm * s2) + sn * g();
+  }
+  // взаимная корреляция
+  var m1 = 0, m2 = 0; for (n = 0; n < NR; n++) { m1 += rec1[n]; m2 += rec2[n]; } m1 /= NR; m2 /= NR;
+  var x1 = new Float64Array(NR), x2 = new Float64Array(NR);
+  for (n = 0; n < NR; n++) { x1[n] = rec1[n] - m1; x2[n] = rec2[n] - m2; }
+  var LM = Math.ceil((Sp / (v0 * (1 - e)) + 2 * c + 0.004) * FS);
+  var R = new Float64Array(2 * LM + 1), best = -Infinity, bi = 0;
+  for (var L = -LM; L <= LM; L++) {
+    var sum = 0, n0 = Math.max(0, -L), n1 = Math.min(NR, NR - L);
+    for (n = n0; n < n1; n++) sum += x1[n] * x2[n + L];
+    sum /= (n1 - n0); R[L + LM] = sum;
+    if (sum > best) { best = sum; bi = L + LM; }
+  }
+  var frac = 0;
+  if (bi > 0 && bi < 2 * LM) { var y0 = R[bi - 1], y1 = R[bi], y2 = R[bi + 1], den = y0 - 2 * y1 + y2; if (den < 0) frac = 0.5 * (y0 - y2) / den; }
+  var dtm = (bi - LM + frac) / FS;
+  var xe = (Sp - v0 * dtm) / 2;                   // формула (1): расстояние от датчика k
+  var T = st.T, tDet = r() * T + (st.m - 1) * T;
+  var tLoc = tDet + r() * T + T_LOC;
+  var rt = route(a, N, st.bases);
+  var tAl = tLoc + rt.hops * (T + 0.05);
+  var tIso = tAl + T_VALVE;
+  var lk = LEAKS[st.leak], Q = QK * lk.A * 1e-6 * 1000;   // л/с
+  return { N: N, Sp: Sp, pos: pos, X: X, k: k, a: a, d1: d1, xe: xe, Xest: pos(k) + xe, err: Math.abs(xe - d1), dtm: dtm,
+    vt: vt, c1: c1, c2: c2, rec1: rec1, rec2: rec2, R: R, LM: LM, bi: bi, FS: FS,
+    tDet: tDet, tLoc: tLoc, tAl: tAl, tIso: tIso, hops: rt.hops, base: rt.base, Q: Q, lk: lk,
+    sysKg: Q * tIso * RHO, baseKg: Q * lk.base * RHO };
+}
+
+/* ===== Подсказка ===== */
+var tip = $('tip');
+function tipShow(html, x, y) {
+  tip.innerHTML = html; tip.classList.add('on');
+  var w = tip.offsetWidth, h = tip.offsetHeight;
+  var left = Math.max(8, Math.min(window.innerWidth - w - 8, x - w / 2));
+  var top = y - h - 10; if (top < 8) top = y + 14;
+  tip.style.left = left + 'px'; tip.style.top = top + 'px';
+}
+function tipHide() { tip.classList.remove('on'); }
+document.addEventListener('pointerdown', function (e) { if (!e.target.closest || !e.target.closest('.chart')) tipHide(); }, true);
+window.addEventListener('scroll', tipHide, { passive: true, capture: true });
+
+/* ===== SVG-график под размер своего места ===== */
+function f1(n) { return (Math.round(n * 10) / 10).toString(); }
+function plot(el, o) {
+  var W = Math.max(220, Math.floor(el.clientWidth || 0) || 320), H = o.h || Math.max(100, Math.floor(el.clientHeight || 0)) || 220;
+  var ml = o.y.hide ? 8 : (o.ml || 40), mr = o.mr || 12, mt = o.y.title || o.keys ? 22 : 12, mb = o.x.hide ? 8 : (o.x.title ? 40 : 24);
+  var iw = W - ml - mr, ih = H - mt - mb;
+  var sx = function (v) { return ml + (v - o.x.min) / (o.x.max - o.x.min) * iw; };
+  var sy = function (v) { return mt + ih - (v - o.y.min) / (o.y.max - o.y.min) * ih; };
+  var s = [];
+  s.push('<svg viewBox="0 0 ' + W + ' ' + H + '" width="' + W + '" height="' + H + '" role="img" aria-label="' + String(o.aria || '').replace(/"/g, '') + '">');
+  (o.bands || []).forEach(function (b) { s.push('<rect class="' + b.cls + '" x="' + f1(sx(b.x0)) + '" y="' + f1(sy(b.y1)) + '" width="' + f1(sx(b.x1) - sx(b.x0)) + '" height="' + f1(sy(b.y0) - sy(b.y1)) + '"/>'); });
+  if (!o.y.hide) {
+    var ys = o.y.step || niceStep(o.y.max - o.y.min, ih < 140 ? 3 : 4), yf = o.y.fmt || function (v) { return fmt(v, decs(ys)); };
+    ticks(o.y.min, o.y.max, ys).forEach(function (v) { var y = sy(v); s.push('<line class="grid" x1="' + ml + '" x2="' + (W - mr) + '" y1="' + f1(y) + '" y2="' + f1(y) + '"/><text class="tk" x="' + (ml - 6) + '" y="' + f1(y + 4) + '" text-anchor="end">' + yf(v) + '</text>'); });
+    if (o.y.title) s.push('<text class="at" x="' + ml + '" y="12">' + o.y.title + '</text>');
+  }
+  if (o.keys) { var kx = ml + (o.y.title ? 120 : 0); o.keys.forEach(function (k) { s.push('<line class="' + k.cls + '" x1="' + kx + '" x2="' + (kx + 14) + '" y1="8" y2="8"/><text class="lbl strong" x="' + (kx + 19) + '" y="12">' + k.text + '</text>'); kx += 26 + k.text.length * 6.6; }); }
+  if (o.zero) s.push('<line class="zero" x1="' + ml + '" x2="' + (W - mr) + '" y1="' + f1(sy(0)) + '" y2="' + f1(sy(0)) + '"/>');
+  s.push('<rect class="hl" x="0" y="' + mt + '" width="0" height="' + ih + '" visibility="hidden"/>');
+  (o.layers || []).forEach(function (L) {
+    if (L.type === 'bars') {
+      var bw = sx(o.x.min + L.w) - sx(o.x.min), y0 = sy(o.y.min);
+      L.ys.forEach(function (y, i) { if (!(y > 0)) return; var x = sx(L.x0 + i * L.w), yy = sy(Math.min(y, o.y.max)); s.push('<rect class="' + L.cls + '" x="' + f1(x + 0.5) + '" y="' + f1(yy) + '" width="' + f1(Math.max(1, bw - 1)) + '" height="' + f1(Math.max(0.5, y0 - yy)) + '"/>'); });
+    } else if (L.type === 'line') {
+      var d = ''; L.pts.forEach(function (p, i) { d += (i ? 'L' : 'M') + f1(sx(p[0])) + ' ' + f1(sy(p[1])); });
+      s.push('<path class="' + L.cls + '" d="' + d + '"/>');
+    } else if (L.type === 'points') {
+      var c = []; for (var i = 0; i < L.xs.length; i++) c.push('<circle cx="' + f1(sx(L.xs[i])) + '" cy="' + f1(sy(Math.min(L.ys[i], o.y.max))) + '" r="' + L.r + '"/>');
+      s.push('<g class="' + L.cls + '">' + c.join('') + '</g>');
+    } else if (L.type === 'dot') {
+      s.push('<circle class="' + L.cls + '" cx="' + f1(sx(L.x)) + '" cy="' + f1(sy(L.y)) + '" r="' + (L.r || 4) + '"/>');
+    }
+  });
+  if (!o.x.hide) {
+    var yb = mt + ih;
+    if (!o.y.hide) s.push('<line class="axis" x1="' + ml + '" x2="' + (W - mr) + '" y1="' + yb + '" y2="' + yb + '"/>');
+    var xs = o.x.step || niceStep(o.x.max - o.x.min, Math.max(2, Math.floor(iw / 64))), xf = o.x.fmt || function (v) { return fmt(v, decs(xs)); };
+    ticks(o.x.min, o.x.max, xs).forEach(function (v) { var x = sx(v); s.push('<line class="tick" x1="' + f1(x) + '" x2="' + f1(x) + '" y1="' + yb + '" y2="' + (yb + 4) + '"/><text class="tk" x="' + f1(x) + '" y="' + (yb + 15) + '" text-anchor="middle">' + xf(v) + '</text>'); });
+    if (o.x.title) s.push('<text class="at" x="' + (W - mr) + '" y="' + (H - 5) + '" text-anchor="end">' + o.x.title + '</text>');
+  }
+  (o.hlines || []).forEach(function (h) { var y = sy(h.y); if (y < mt - 1 || y > mt + ih + 1) return; s.push('<line class="' + h.cls + '" x1="' + ml + '" x2="' + (W - mr) + '" y1="' + f1(y) + '" y2="' + f1(y) + '"/>'); if (h.label) s.push('<text class="hlt" x="' + (W - mr - 4) + '" y="' + f1(h.below ? y + 15 : y - 6) + '" text-anchor="end">' + h.label + '</text>'); });
+  (o.vlines || []).forEach(function (v, i) {
+    var x = sx(v.x); if (x < ml - 1 || x > W - mr + 1) return;
+    s.push('<line class="' + (v.cls || 'ref') + '" x1="' + f1(x) + '" x2="' + f1(x) + '" y1="' + mt + '" y2="' + (mt + ih) + '"/>');
+    var right = x > ml + iw * 0.6;
+    s.push('<text class="vlt" x="' + f1(right ? x - 5 : x + 5) + '" y="' + (mt + 12 + i * 15) + '" text-anchor="' + (right ? 'end' : 'start') + '">' + v.label + '</text>');
+  });
+  (o.labels || []).forEach(function (t) { s.push('<text class="' + (t.cls || 'lbl halo') + '" x="' + f1(sx(t.x) + (t.dx || 0)) + '" y="' + f1(sy(t.y) + (t.dy || 0)) + '" text-anchor="' + (t.anchor || 'start') + '">' + t.text + '</text>'); });
+  if (o.tip) s.push('<rect class="hit" x="' + ml + '" y="' + mt + '" width="' + iw + '" height="' + ih + '" fill="transparent"/>');
+  s.push('</svg>');
+  el.innerHTML = s.join('');
+  if (o.tip) {
+    var svg = el.firstElementChild, hit = svg.querySelector('.hit'), hl = svg.querySelector('.hl');
+    var move = function (ev) {
+      var rc = svg.getBoundingClientRect(), kk = rc.width / W;
+      var xv = o.x.min + ((ev.clientX - rc.left) / kk - ml) / iw * (o.x.max - o.x.min);
+      var res = o.tip(xv);
+      if (!res) { tipHide(); hl.setAttribute('visibility', 'hidden'); return; }
+      if (res.x0 != null) { var a = sx(Math.max(o.x.min, res.x0)), b = sx(Math.min(o.x.max, res.x1)); hl.setAttribute('x', f1(a)); hl.setAttribute('width', f1(Math.max(2, b - a))); hl.setAttribute('visibility', 'visible'); }
+      tipShow(res.html, ev.clientX, rc.top + (res.y != null ? sy(res.y) : mt) * kk);
+    };
+    hit.addEventListener('pointermove', move);
+    hit.addEventListener('pointerdown', move);
+    hit.addEventListener('pointerleave', function () { tipHide(); hl.setAttribute('visibility', 'hidden'); });
+  }
+}
+function histogram(sorted, top, target) {
+  var w = niceRound(Math.max(top, 1e-6) / target), nb = Math.max(1, Math.ceil(top / w - 1e-9)) || 1, cnt = new Float64Array(nb);
+  for (var i = 0; i < sorted.length; i++) { var k = Math.floor(sorted[i] / w); if (k >= nb) k = nb - 1; if (k < 0) k = 0; cnt[k]++; }
+  var ys = Array.prototype.map.call(cnt, function (v) { return v / sorted.length * 100; });
+  return { w: w, nb: nb, ys: ys, x1: nb * w };
+}
+function histTip(h, unit) {
+  return function (xv) {
+    var k = Math.floor(xv / h.w); if (k < 0 || k >= h.nb) return null;
+    var dd = decs(h.w);
+    return { x0: k * h.w, x1: (k + 1) * h.w, y: h.ys[k], html: 'от ' + fmt(k * h.w, dd) + ' до ' + fmt((k + 1) * h.w, dd) + ' ' + unit + '<br><b>' + fmt(h.ys[k], h.ys[k] < 1 ? 2 : 1) + ' %</b> утечек' };
+  };
+}
+
+/* ===== Вкладка «Точность» ===== */
+function drawAccPanel() {
+  var a = ACC;
+  $('accMean').textContent = fmtM(a.mean);
+  $('accP95').textContent = fmtM(a.p95);
+  $('accMax').textContent = fmtM(a.max);
+  var el = $('chAcc');
+  if (VIEW.acc === 'hist') {
+    $('accCap').textContent = a.max < 1e-9 ? 'Без погрешностей место определяется точно.' : 'У половины утечек ошибка меньше ' + fmtM(a.p50) + ' м.';
+    var top = Math.max(a.max, 0.05), h = histogram(a.err, top, 34), ymax = Math.min(100, niceCeil(Math.max.apply(null, h.ys) * 1.08, 4));
+    plot(el, {
+      aria: 'Распределение ошибки определения места: в среднем ' + fmtM(a.mean) + ' м',
+      x: { min: 0, max: h.x1, title: 'ошибка, м' }, y: { min: 0, max: ymax, title: '% утечек' },
+      layers: [{ type: 'bars', x0: 0, w: h.w, ys: h.ys, cls: 'bar' }],
+      vlines: [{ x: a.mean, label: 'среднее ' + fmtM(a.mean) + ' м', cls: 'ref' }, { x: a.p95, label: '95 % — до ' + fmtM(a.p95) + ' м', cls: 'ref2' }],
+      tip: histTip(h, 'м')
+    });
+  } else {
+    $('accCap').textContent = 'Точки — 1 500 утечек; линия — наибольшая ошибка по формуле (2).';
+    var edge = (a.S * a.e + a.v0 * a.dtb) / 2, mid = a.v0 * a.dtb / 2;
+    var ymS = niceCeil(Math.max(a.max, edge, 0.05) * 1.08, 4);
+    plot(el, {
+      aria: 'Ошибка в зависимости от места трещины между датчиками',
+      x: { min: 0, max: a.S, title: 'расстояние от первого датчика, м' }, y: { min: 0, max: ymS, title: 'ошибка, м' },
+      layers: [{ type: 'points', xs: a.px, ys: a.py, r: 1.7, cls: 'pts' }, { type: 'line', pts: [[0, edge], [a.S / 2, mid], [a.S, edge]], cls: 'env' }],
+      labels: [{ x: a.S / 2, y: mid, dy: -8, anchor: 'middle', text: 'формула (2)', cls: 'lbl strong halo' }]
+    });
+  }
+}
+
+/* ===== Вкладка «Время сигнала» ===== */
+function drawTimePanel() {
+  var t = TIME;
+  $('tMean').textContent = fmt(t.mean); $('tMeanN').textContent = '≈ ' + fmt(t.mean / 60, 1) + ' мин';
+  $('tP95').textContent = fmt(t.p95); $('tP95N').textContent = '≈ ' + fmt(t.p95 / 60, 1) + ' мин';
+  $('tMax').textContent = fmt(t.max); $('tMaxN').textContent = '≈ ' + fmt(t.max / 60, 1) + ' мин';
+  var parts = [['sa', 'обнаружение', t.det, 'var(--accent)'], ['sb', 'вычисление места', t.loc, 'var(--oil)'], ['sc', 'передача по цепочке', t.relay, 'var(--gen)']];
+  $('tStack').innerHTML = parts.map(function (p) { var w = p[2] / t.mean * 100; return '<div class="' + p[0] + '" style="width:' + w.toFixed(2) + '%" title="' + p[1] + '">' + (w > 12 ? fmt(p[2]) + ' с' : '') + '</div>'; }).join('');
+  $('tStackKeys').innerHTML = '<span>Из чего складывается среднее время:</span>' + parts.map(function (p) { return '<span><i style="background:' + p[3] + '"></i>' + p[1] + ' — ' + fmt(p[2], 1) + ' с</span>'; }).join('');
+  var w = $('chainWarn');
+  if (t.hopsMax > 80) { w.hidden = false; w.textContent = 'Цепочка до базовой станции — ' + t.hopsMax + ' датчиков: общий пакет (3 байта на датчик) не поместится в 255 байт пакета LoRa. Одна базовая станция обслуживает не больше 80 датчиков.'; }
+  else w.hidden = true;
+  var top = Math.max(t.max, 10), h = histogram(t.t, top, 32), ymax = Math.min(100, niceCeil(Math.max.apply(null, h.ys) * 1.08, 4));
+  plot($('chTime'), {
+    aria: 'Распределение времени до сигнала диспетчеру: в среднем ' + fmt(t.mean) + ' с',
+    x: { min: 0, max: h.x1, title: 'время от трещины до сигнала, с' }, y: { min: 0, max: ymax, title: '% утечек' },
+    layers: [{ type: 'bars', x0: 0, w: h.w, ys: h.ys, cls: 'bar' }],
+    vlines: [{ x: t.mean, label: 'среднее ' + fmt(t.mean) + ' с', cls: 'ref' }, { x: t.p95, label: '95 % — до ' + fmt(t.p95) + ' с', cls: 'ref2' }],
+    tip: histTip(h, 'с')
+  });
+}
+
+/* ===== Вкладка «Энергия» ===== */
+var ICON = {
+  good: '<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="currentColor"/><path d="M7 12.5l3.2 3.2L17 9" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  warn: '<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2L23 21H1Z" fill="currentColor"/><path d="M12 9v5" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/><circle cx="12" cy="17.6" r="1.4" fill="#fff"/></svg>',
+  crit: '<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11" fill="currentColor"/><path d="M8 8l8 8M16 8l-8 8" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/></svg>'
+};
+function enClass(k) { return k >= 1.5 ? 'good' : k >= 1 ? 'warn' : 'crit'; }
+function barRow(name, v, scale, cls, extra) {
+  var p = Math.max(0, Math.min(100, v / scale * 100)), inside = p > 62;
+  return '<div class="bar-row"><div>' + name + '</div><div class="bar-track"><div class="bar-fill ' + cls + '" style="width:' + p.toFixed(2) + '%"></div>' +
+    '<span class="bar-val' + (inside ? ' in' : '') + '" style="' + (inside ? 'right:' + (100 - p).toFixed(2) + '%' : 'left:' + p.toFixed(2) + '%') + '">' + fmtE(v) + (extra || '') + '</span></div></div>';
+}
+function drawEnPanel() {
+  var E = energy(st), k = E.k, cls = enClass(k);
+  var txt = cls === 'good' ? 'Энергии хватает: выработка ' + times(k) + ' больше расхода' :
+    cls === 'warn' ? 'Хватает впритык: выработка больше расхода только ' + times(k) :
+    'Энергии не хватает: расход ' + times(1 / k) + ' больше выработки';
+  var se = $('enStatus'); se.className = 'status ' + cls; se.innerHTML = ICON[cls] + '<span>' + txt + '</span>';
+  $('enUse').textContent = fmtE(E.total); $('enGenN').textContent = 'выработка ' + fmtE(E.gen) + ' мВт·ч';
+  $('enPmin').textContent = fmt(E.pmin, E.pmin < 10 ? 2 : 1);
+  var days = capDays(E);
+  $('enCap').textContent = fmt(days, days < 10 ? 1 : 0);
+  $('enCapN').textContent = (days >= 3 ? '✓ ' : '✕ ') + 'надо не меньше 3 сут';
+  var el = $('chEn');
+  if (VIEW.en === 'bal') {
+    var P = E.parts, mx = Math.max(P.sleep, P.listen, P.cad, P.rx, P.tx), share = function (v) { return ' <span class="muted">(' + fmt(v / E.total * 100) + ' %)</span>'; };
+    var top = Math.max(E.total, E.gen);
+    $('enCap2').textContent = E.parts && st.agg ? 'Пакет передаётся ' + fmt(E.tau, 1) + ' с, ' + fmt(E.txc) + ' раз в сутки.' :
+      'Ближний к станции датчик пересылает пакеты всей цепочки из ' + E.chain + ' датчиков: ' + fmt(E.txc) + ' передач в сутки.';
+    var mob = window.matchMedia && matchMedia('(max-width:899.98px),(max-height:559.98px)').matches, bt = 18, bg = 5;
+    el.classList.add('auto');
+    if (!mob) { var hA = el.clientHeight || 200; bg = hA > 240 ? 6 : 3; bt = Math.max(16, Math.min(28, Math.floor((hA - 9 - 7 * bg) / 7))); }
+    el.innerHTML = '<div class="fillbox"><div class="bars" style="gap:' + bg + 'px;--bt:' + bt + 'px">' +
+      barRow('Сон', P.sleep, mx, '', share(P.sleep)) +
+      barRow('Прослушивание трубы', P.listen, mx, '', share(P.listen)) +
+      barRow('Проверка эфира', P.cad, mx, '', share(P.cad)) +
+      barRow('Приём пакетов', P.rx, mx, '', share(P.rx)) +
+      barRow('Передача пакетов', P.tx, mx, '', share(P.tx)) +
+      '<hr>' +
+      barRow('<b>Расход за сутки</b>', E.total, top, 'tot', ' мВт·ч') +
+      barRow('<b>Выработка за сутки</b>', E.gen, top, 'gen', ' мВт·ч') + '</div></div>';
+  } else {
+    $('enCap2').textContent = 'Точки — разные периоды включения T.';
+    el.classList.remove('auto');
+    var pts = [], mxT = 0, mxK = 0;
+    for (var T = 1; T <= 15.0001; T += 0.5) { var kk = energy(Object.assign({}, st, { T: T })).k, tm = meanTimeA(T); pts.push([tm, kk, T]); if (tm > mxT) mxT = tm; if (kk > mxK) mxK = kk; }
+    var cur = [meanTimeA(st.T), k];
+    var ymax = niceCeil(Math.max(mxK, 1.2) * 1.12, 4), xmax = niceCeil(mxT * 1.04, 5);
+    var layers = [{ type: 'line', pts: pts, cls: 'curve' }], labels = [];
+    [1, 2, 5, 10, 15].filter(function (T) { return Math.abs(T - st.T) > 1e-9; }).forEach(function (T) {
+      var p = pts[Math.round((T - 1) * 2)]; layers.push({ type: 'dot', x: p[0], y: p[1], r: 3.5, cls: 'cdot' });
+      labels.push({ x: p[0], y: p[1], dy: 16, anchor: 'middle', text: fmt(T) + ' с', cls: 'lbl halo' });
+    });
+    layers.push({ type: 'dot', x: cur[0], y: cur[1], r: 6, cls: 'cnow' });
+    labels.push({ x: cur[0], y: cur[1], dy: -12, anchor: cur[0] > xmax * 0.7 ? 'end' : 'middle', text: 'сейчас: T = ' + fmt(st.T, st.T % 1 ? 1 : 0) + ' с', cls: 'lbl strong halo' });
+    plot(el, {
+      aria: 'Компромисс между временем тревоги и запасом энергии',
+      x: { min: 0, max: xmax, title: 'среднее время до сигнала, с' }, y: { min: 0, max: ymax, title: 'запас по энергии, раз' },
+      bands: ymax > 1 ? [{ x0: 0, x1: xmax, y0: 0, y1: 1, cls: 'band-crit' }] : [],
+      hlines: [{ y: 1, cls: 'kline', label: 'ниже линии энергии не хватает', below: true }],
+      layers: layers, labels: labels,
+      tip: function (xv) {
+        var best = null, bd = Infinity; pts.forEach(function (p) { var d = Math.abs(p[0] - xv); if (d < bd) { bd = d; best = p; } });
+        if (!best || bd > xmax * 0.08) return null;
+        return { y: best[1], html: 'T = ' + fmt(best[2], best[2] % 1 ? 1 : 0) + ' с<br>сигнал в среднем через <b>' + fmt(best[0]) + ' с</b><br>запас <b>×' + fmt(best[1], 1) + '</b>' };
+      }
+    });
+  }
+}
+
+/* ===== Вкладка «Утечка» ===== */
+function dropPath(x, y, k) {
+  return 'M' + f1(x) + ' ' + f1(y - 9 * k) + 'C' + f1(x + 6 * k) + ' ' + f1(y - 2 * k) + ' ' + f1(x + 6 * k) + ' ' + f1(y + 5 * k) + ' ' + f1(x) + ' ' + f1(y + 5 * k) +
+    'C' + f1(x - 6 * k) + ' ' + f1(y + 5 * k) + ' ' + f1(x - 6 * k) + ' ' + f1(y - 2 * k) + ' ' + f1(x) + ' ' + f1(y - 9 * k) + 'Z';
+}
+function tower(x, yb, j) {
+  return '<g class="bs" id="bs' + j + '"><path d="M' + f1(x - 6) + ' ' + yb + 'L' + f1(x) + ' ' + (yb - 18) + 'L' + f1(x + 6) + ' ' + yb + 'M' + f1(x - 3.5) + ' ' + (yb - 7) + 'H' + f1(x + 3.5) + '"/>' +
+    '<circle cx="' + f1(x) + '" cy="' + (yb - 20) + '" r="1.8"/><path d="M' + f1(x - 5) + ' ' + (yb - 24) + 'a7 7 0 0 1 10 0"/>' +
+    '<text x="' + f1(x) + '" y="' + (yb - 29) + '" text-anchor="middle">' + baseName(j) + '</text></g>';
+}
+function valve(x, y, id) { return '<path id="' + id + '" class="valve" d="M' + f1(x - 7) + ' ' + (y - 7) + 'L' + f1(x + 7) + ' ' + (y + 7) + 'V' + (y - 7) + 'L' + f1(x - 7) + ' ' + (y + 7) + 'Z"/>'; }
+function drawScheme() {
+  var d = DISP, el = $('scheme'), W = Math.max(280, Math.floor(el.clientWidth || 0) || 600);
+  var low = window.matchMedia && matchMedia('(min-width:900px) and (max-height:720px)').matches;
+  var H = low ? 96 : 104, yP = low ? 62 : 70, pr = 6, x0 = 32, x1 = W - 32;
+  var sx = function (m) { return x0 + m / LSEC * (x1 - x0); };
+  var rS = Math.max(1.8, Math.min(3.4, (x1 - x0) / d.N * 0.32)), ySens = yP - pr - rS - 1.2;
+  var s = ['<svg viewBox="0 0 ' + W + ' ' + H + '" width="' + W + '" height="' + H + '" role="img" aria-label="Мнемосхема участка 10 км: ' + d.N + ' датчиков, трещина на отметке ' + fmt(d.X, 0) + ' м">'];
+  var ttl = (W < 520 ? '' : 'Мнемосхема · ') + '10 км · ' + d.N + ' ' + plural(d.N, 'датчик', 'датчика', 'датчиков') + ' через ' + fmt(d.Sp) + ' м';
+  s.push('<text class="eyebrow-svg" x="' + (W < 520 ? 52 : 60) + '" y="12">' + ttl.toUpperCase() + '</text>');
+  s.push('<rect class="pipe" x="2" y="' + (yP - pr) + '" width="' + (W - 4) + '" height="' + (2 * pr) + '" rx="' + pr + '"/>');
+  var stepKm = W < 440 ? 2 : 1;
+  for (var km = 0; km <= 10; km++) {
+    var x = sx(km * 1000);
+    s.push('<line class="tick" x1="' + f1(x) + '" x2="' + f1(x) + '" y1="' + (yP + pr + 3) + '" y2="' + (yP + pr + 7) + '"/>');
+    if (km % stepKm === 0) s.push('<text class="tk" x="' + f1(x) + '" y="' + (yP + pr + 19) + '" text-anchor="middle">' + km + (km === 10 ? ' км' : '') + '</text>');
+  }
+  s.push('<line id="relay" class="relay" x1="0" x2="0" y1="' + yP + '" y2="' + yP + '" visibility="hidden"/>');
+  for (var i = 1; i <= d.N; i++) s.push('<circle id="sn' + i + '" class="sens" cx="' + f1(sx(d.pos(i))) + '" cy="' + f1(ySens) + '" r="' + f1(rS) + '"/>');
+  s.push(valve(sx(0), yP, 'vL') + valve(sx(LSEC), yP, 'vR'));
+  var bm = basesM(st.bases), bx = bm.map(function (m) { return m === 0 ? x0 - 16 : m === LSEC ? x1 + 16 : sx(m); });
+  bx.forEach(function (x, j) { s.push(tower(x, yP - 15, j)); });
+  var xl = sx(d.X), xe = sx(d.Xest), xa = sx(d.pos(d.a));
+  s.push('<circle id="relayHead" class="relay-head" cx="0" cy="' + yP + '" r="4" visibility="hidden"/>');
+  s.push('<g id="leakG" class="leakG"><circle class="leak-ring" cx="' + f1(xl) + '" cy="' + yP + '" r="8"/><path class="leak" d="' + dropPath(xl, yP + 1, 0.95) + '"/></g>');
+  s.push('<path id="estM" class="est" d="M' + f1(xe - 5) + ' ' + f1(ySens - rS - 12) + 'H' + f1(xe + 5) + 'L' + f1(xe) + ' ' + f1(ySens - rS - 3) + 'Z" visibility="hidden"/>');
+  var xm = (sx(d.pos(d.k)) + sx(d.pos(d.k + 1))) / 2;
+  xm = Math.max(x0 + 34, Math.min(x1 - 34, xm));
+  s.push('<text id="pairL" class="lbl strong halo" x="' + f1(xm) + '" y="' + f1(ySens - rS - 16) + '" text-anchor="middle" visibility="hidden"></text>');
+  s.push('<g id="hov" visibility="hidden"><line class="hov" x1="0" x2="0" y1="' + (yP - 28) + '" y2="' + (yP + 9) + '"/><text id="hovT" class="lbl strong halo" x="0" y="' + (yP - 32) + '" text-anchor="middle"></text></g>');
+  s.push('<rect id="schemeHit" x="0" y="0" width="' + W + '" height="' + H + '" fill="transparent"/>');
+  s.push('</svg>');
+  el.innerHTML = s.join('');
+  SG = { sx: sx, xa: xa, xb: bx[d.base], W: W, x0: x0, x1: x1, yP: yP, rS: rS };
+  var svg = el.firstElementChild, hit = $('schemeHit');
+  var toM = function (ev) { var rc = svg.getBoundingClientRect(), px = (ev.clientX - rc.left) * W / rc.width; return Math.max(0, Math.min(LSEC, (px - x0) / (x1 - x0) * LSEC)); };
+  hit.addEventListener('click', function (ev) { newLeak(toM(ev)); });
+  hit.addEventListener('pointermove', function (ev) {
+    if (ev.pointerType !== 'mouse') return;
+    var m = toM(ev), x = sx(m), g = $('hov');
+    g.setAttribute('visibility', 'visible');
+    g.firstElementChild.setAttribute('x1', f1(x)); g.firstElementChild.setAttribute('x2', f1(x));
+    var t = $('hovT'); t.setAttribute('x', f1(Math.max(70, Math.min(W - 70, x)))); t.textContent = fmt(m / 1000, 2) + ' км — нажмите';
+  });
+  hit.addEventListener('pointerleave', function () { $('hov').setAttribute('visibility', 'hidden'); });
+}
+function buildTimeline() {
+  var d = DISP;
+  EV = [
+    { t: 0, h: '<b>' + d.lk.name + ' ' + d.lk.A + ' мм²</b> на отметке ' + fmt(d.X, 1) + ' м, нефть течёт ' + fmt(d.Q, 2) + ' л/с' },
+    { t: d.tDet, h: 'Датчик Д' + d.a + (st.m > 1 ? ' ' + st.m + ' ' + plural(st.m, 'раз', 'раза', 'раз') + ' подряд' : '') + ' слышит шум выше обычного — <b>тревога</b>' },
+    { t: d.tLoc, h: 'Д' + d.k + ' и Д' + (d.k + 1) + ' вычислили место: <b>' + fmt(d.Xest, 1) + ' м</b> (Δt = ' + fmt(d.dtm * 1000, 2) + ' мс)' },
+    { t: d.tAl, h: d.hops + ' ' + plural(d.hops, 'переход', 'перехода', 'переходов') + ' по цепочке до ' + baseName(d.base) + ': <b>сигнал у диспетчера</b>' },
+    { t: d.tIso, h: 'Перекачка остановлена, <b>задвижки закрыты</b>' }
+  ];
+  $('tl').innerHTML = EV.map(function (e) { return '<li><span class="t">' + mmss(e.t) + '</span><span>' + e.h + '</span></li>'; }).join('');
+  $('oilBase').textContent = tons(d.baseKg) + ' т';
+  $('oilBaseN').textContent = d.lk.baseN;
+}
+function drawLeakChart() {
+  var d = DISP, el = $('chLeak'), FS = d.FS, S = d.Sp, dt = d.dtm;
+  $('envShiftWrap').hidden = VIEW.leak !== 'env';
+  $('calcLine').innerHTML = 'X = (S − v·Δt)/2 = (' + fmt(S, S % 1 ? 1 : 0) + ' − ' + fmt(st.v) + ' · ' + (dt < 0 ? '(' + fmt(dt, 6) + ')' : fmt(dt, 6)) + ')/2 = <b>' + fmt(d.xe, 2) + ' м</b> от Д' + d.k + ' · ошибка <b>' + fmt(d.err, 2) + ' м</b>';
+  if (VIEW.leak === 'corr') {
+    var pts = [], LM = d.LM, rmax = d.R[d.bi] || 1, rmin = 0;
+    for (var i = 0; i <= 2 * LM; i++) { var v = d.R[i] / rmax; pts.push([(i - LM) / FS * 1000, v]); if (v < rmin) rmin = v; }
+    var lag = LM / FS * 1000;
+    plot(el, {
+      aria: 'Взаимная корреляция записей: пик при задержке ' + fmt(dt * 1000, 2) + ' мс', zero: true,
+      x: { min: -lag, max: lag, title: 'сдвиг между записями Д' + d.k + ' и Д' + (d.k + 1) + ', мс' }, y: { min: Math.min(-0.4, rmin * 1.1), max: 1.25, hide: true },
+      layers: [{ type: 'line', pts: pts, cls: 'ln-a' }, { type: 'dot', x: dt * 1000, y: 1, r: 4.5, cls: 'pk' }],
+      vlines: [{ x: dt * 1000, label: 'пик: Δt = ' + fmt(dt * 1000, 2) + ' мс', cls: 'ref' }]
+    });
+  } else if (VIEW.leak === 'env') {
+    var n0 = 500, n1 = 740, NR = d.rec2.length;
+    var z = function (rec) { var m = 0, vv = 0, n; for (n = 0; n < rec.length; n++) m += rec[n]; m /= rec.length; for (n = 0; n < rec.length; n++) vv += (rec[n] - m) * (rec[n] - m); var sd = Math.sqrt(vv / rec.length) || 1; return function (n) { return (rec[n] - m) / sd; }; };
+    var z1 = z(d.rec1), z2 = z(d.rec2), p1 = [], p2 = [], sh = ENV_SHIFT ? dt * FS : 0;
+    var clip = function (v) { return Math.max(-3.4, Math.min(3.4, v)); };
+    for (var n = n0; n <= n1; n++) {
+      var t = (n - n0) / FS * 1000, q = n + sh, qi = Math.floor(q), qf = q - qi;
+      p1.push([t, clip(z1(n))]);
+      if (qi >= 0 && qi + 1 < NR) p2.push([t, clip(z2(qi) * (1 - qf) + z2(qi + 1) * qf)]);
+    }
+    plot(el, {
+      aria: 'Огибающая шума на датчиках Д' + d.k + ' и Д' + (d.k + 1),
+      x: { min: 0, max: (n1 - n0) / FS * 1000, title: 'фрагмент записи, мс' }, y: { min: -3.6, max: 3.6, hide: true },
+      keys: [{ text: 'Д' + d.k, cls: 'keyline-a' }, { text: 'Д' + (d.k + 1) + (ENV_SHIFT ? ' (сдвинута на Δt)' : ''), cls: 'keyline-b' }],
+      layers: [{ type: 'line', pts: p1, cls: 'ln-a' }, { type: 'line', pts: p2, cls: 'ln-b' }]
+    });
+  } else drawMag(el);
+}
+function drawMag(el) {
+  var d = DISP, W = Math.max(240, Math.floor(el.clientWidth || 0) || 320), H = Math.max(110, Math.floor(el.clientHeight || 0) || 160), pad = 26;
+  var s = ['<svg viewBox="0 0 ' + W + ' ' + H + '" width="' + W + '" height="' + H + '" role="img" aria-label="Трещина и вычисленное место под лупой: ошибка ' + fmt(d.err, 2) + ' м">'];
+  var y1 = Math.round(H * 0.24), xa = pad, xb = W - pad, sp = function (m) { return xa + m / d.Sp * (xb - xa); }, xl = sp(d.d1);
+  s.push('<line class="span" x1="' + xa + '" x2="' + xb + '" y1="' + y1 + '" y2="' + y1 + '"/>');
+  s.push('<circle class="sens pair" cx="' + xa + '" cy="' + y1 + '" r="5"/><circle class="sens pair" cx="' + xb + '" cy="' + y1 + '" r="5"/>');
+  s.push('<text class="lbl strong" x="' + xa + '" y="' + (y1 - 11) + '" text-anchor="middle">Д' + d.k + '</text><text class="lbl strong" x="' + xb + '" y="' + (y1 - 11) + '" text-anchor="middle">Д' + (d.k + 1) + '</text>');
+  if (xl - xa > 56) s.push('<text class="lbl" x="' + f1((xa + xl) / 2) + '" y="' + (y1 + 17) + '" text-anchor="middle">' + fmt(d.d1, 1) + ' м</text>');
+  if (xb - xl > 56) s.push('<text class="lbl" x="' + f1((xl + xb) / 2) + '" y="' + (y1 + 17) + '" text-anchor="middle">' + fmt(d.Sp - d.d1, 1) + ' м</text>');
+  s.push('<path class="leak" d="' + dropPath(xl, y1, 0.8) + '"/>');
+  var y2 = Math.round(H * 0.8), Wm = Math.max(2, Math.ceil(d.err * 1.25 + 0.5)), half = (W - 2 * pad) / 2, cx = W / 2;
+  var sm = function (m) { return cx + m / Wm * half; };
+  s.push('<path class="funnel" d="M' + f1(xl - 4) + ' ' + (y1 + 6) + 'L' + pad + ' ' + (y2 - 34) + 'M' + f1(xl + 4) + ' ' + (y1 + 6) + 'L' + (W - pad) + ' ' + (y2 - 34) + '"/>');
+  s.push('<line class="axis" x1="' + pad + '" x2="' + (W - pad) + '" y1="' + y2 + '" y2="' + y2 + '"/>');
+  var tstep = Wm <= 3 ? 0.5 : 1, lstep = Wm <= 4 ? 1 : 2;
+  for (var m = -Wm; m <= Wm + 1e-9; m += tstep) {
+    var x = sm(m), major = Math.abs(m - Math.round(m)) < 1e-9;
+    s.push('<line class="tick" x1="' + f1(x) + '" x2="' + f1(x) + '" y1="' + y2 + '" y2="' + (y2 + (major ? 6 : 3)) + '"/>');
+    if (major && Math.round(m) % lstep === 0) s.push('<text class="tk" x="' + f1(x) + '" y="' + (y2 + 18) + '" text-anchor="middle">' + (m === 0 ? '0' : (m > 0 ? '+' : '−') + fmt(Math.abs(m))) + (Math.abs(m - Wm) < 1e-9 ? ' м' : '') + '</text>');
+  }
+  var off = d.Xest - d.X, xe = sm(off), x0 = sm(0);
+  s.push('<path class="leak" d="' + dropPath(x0, y2 - 7, 1.1) + '"/>');
+  s.push('<path class="est" d="M' + f1(xe - 6) + ' ' + (y2 - 22) + 'H' + f1(xe + 6) + 'L' + f1(xe) + ' ' + (y2 - 12) + 'Z"/>');
+  var yb = y2 - 30;
+  if (Math.abs(xe - x0) > 3) s.push('<path class="brk" d="M' + f1(x0) + ' ' + (yb + 5) + 'V' + yb + 'H' + f1(xe) + 'V' + (yb + 5) + '"/>');
+  var tx = Math.max(pad + 70, Math.min(W - pad - 70, (x0 + xe) / 2));
+  s.push('<text class="lbl strong halo" x="' + f1(tx) + '" y="' + (yb - 6) + '" text-anchor="middle">бригада поедет сюда: ошибка ' + fmt(d.err, 2) + ' м</text>');
+  s.push('</svg>');
+  el.innerHTML = s.join('');
+}
+function setPhase(tau) {
+  var d = DISP; if (!d) return;
+  TAU = tau;
+  var t = Math.min(tau, d.tIso), done = tau >= d.tIso;
+  $('clk').textContent = mmss(t);
+  qa('#tl li').forEach(function (li, i) { li.classList.toggle('on', tau >= EV[i].t - 1e-9); });
+  var sa = $('sn' + d.a);
+  if (sa) { sa.classList.toggle('alarm', tau >= d.tDet); sa.setAttribute('r', f1(tau >= d.tDet ? SG.rS * 1.7 : SG.rS)); }
+  [$('sn' + d.k), $('sn' + (d.k + 1))].forEach(function (e) { if (e) e.classList.toggle('pair', tau >= d.tLoc); });
+  var pl = $('pairL');
+  if (tau >= d.tLoc) { pl.textContent = 'Д' + d.k + '–Д' + (d.k + 1); pl.setAttribute('visibility', 'visible'); }
+  else if (tau >= d.tDet) { pl.textContent = 'Д' + d.a + ': тревога'; pl.setAttribute('visibility', 'visible'); }
+  else pl.setAttribute('visibility', 'hidden');
+  $('estM').setAttribute('visibility', tau >= d.tLoc ? 'visible' : 'hidden');
+  var rl = $('relay'), rh = $('relayHead');
+  if (tau >= d.tLoc) {
+    var p = Math.min(1, (tau - d.tLoc) / Math.max(1e-6, d.tAl - d.tLoc)), xe = SG.xa + (SG.xb - SG.xa) * p;
+    rl.setAttribute('x1', f1(SG.xa)); rl.setAttribute('x2', f1(xe)); rl.setAttribute('visibility', 'visible');
+    rh.setAttribute('cx', f1(xe)); rh.setAttribute('visibility', p < 1 ? 'visible' : 'hidden');
+  } else { rl.setAttribute('visibility', 'hidden'); rh.setAttribute('visibility', 'hidden'); }
+  qa('#scheme .bs').forEach(function (g, j) { g.classList.toggle('on', j === d.base && tau >= d.tAl); });
+  ['vL', 'vR'].forEach(function (id) { var v = $(id); if (v) v.classList.toggle('closed', done); });
+  $('leakG').classList.toggle('live', !done);
+  var lit = d.Q * t;
+  $('oilSys').textContent = tons(lit * RHO) + ' т';
+  $('oilSysN').textContent = fmt(lit) + ' л за ' + dur(t);
+  if (done) {
+    $('oilSaved').textContent = tons(d.baseKg - d.sysKg) + ' т';
+    $('oilSavedN').textContent = 'разлив меньше ' + times(d.baseKg / d.sysKg);
+    $('kv-leak').textContent = tons(d.sysKg) + ' т';
+    $('ks-leak').textContent = 'вместо ' + tons(d.baseKg) + ' т без системы';
+  } else {
+    $('oilSaved').textContent = '…'; $('oilSavedN').textContent = 'считаем, пока идёт ликвидация';
+    $('kv-leak').textContent = mmss(t);
+    $('ks-leak').textContent = 'идёт имитация утечки';
+  }
+}
+function drawLeakPanel() { drawLeakChart(); setPhase(TAU); }
+function stopAnim() { if (animRaf) cancelAnimationFrame(animRaf); animRaf = 0; $('speed').textContent = ''; }
+function play() {
+  stopAnim();
+  var d = DISP;
+  if (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches) { setPhase(Infinity); return; }
+  var speed = Math.max(20, d.tIso / 7), t0 = performance.now(), sp = Math.round(speed);
+  $('speed').textContent = 'время ускорено ' + times(sp);
+  setPhase(0);
+  var step = function (now) {
+    var tau = (now - t0) / 1000 * speed;
+    if (tau >= d.tIso) { animRaf = 0; setPhase(Infinity); $('speed').textContent = ''; return; }
+    setPhase(tau); animRaf = requestAnimationFrame(step);
+  };
+  animRaf = requestAnimationFrame(step);
+}
+function newLeak(X) {
+  LEAK = { X: X, seed: ++tapN }; DISP = simulate(LEAK.X, LEAK.seed); TAU = 0;
+  drawScheme(); buildTimeline();
+  if (ACTIVE !== 'leak') activate('leak'); else drawLeakChart();
+  play();
+}
+function resimDisp() {
+  stopAnim(); DISP = simulate(LEAK.X, LEAK.seed); TAU = Infinity;
+  drawScheme(); buildTimeline(); setPhase(TAU);
+  if (ACTIVE === 'leak') drawLeakChart();
+}
+
+/* ===== Вкладки ===== */
+var TABS = ['leak', 'acc', 'time', 'en'];
+function drawActive() {
+  if (ACTIVE === 'leak') drawLeakPanel();
+  else if (ACTIVE === 'acc') drawAccPanel();
+  else if (ACTIVE === 'time') drawTimePanel();
+  else drawEnPanel();
+}
+function activate(id, focus) {
+  ACTIVE = id;
+  TABS.forEach(function (t) {
+    var b = $('tab-' + t), on = t === id;
+    b.setAttribute('aria-selected', on ? 'true' : 'false'); b.tabIndex = on ? 0 : -1;
+    $('p-' + t).hidden = !on;
+  });
+  if (focus) $('tab-' + id).focus();
+  tipHide();
+  drawActive();
+  try { history.replaceState(null, '', '#' + id); } catch (e) { /* в рамке просмотра адрес может быть недоступен */ }
+}
+TABS.forEach(function (t) { $('tab-' + t).addEventListener('click', function () { activate(t); }); });
+document.querySelector('.tabs').addEventListener('keydown', function (e) {
+  var i = TABS.indexOf(ACTIVE), n = null;
+  if (e.key === 'ArrowRight') n = (i + 1) % TABS.length;
+  else if (e.key === 'ArrowLeft') n = (i + TABS.length - 1) % TABS.length;
+  else if (e.key === 'Home') n = 0; else if (e.key === 'End') n = TABS.length - 1;
+  if (n !== null) { e.preventDefault(); activate(TABS[n], true); }
+});
+function updateKPIs() {
+  var E = energy(st), cls = enClass(E.k);
+  $('kv-acc').textContent = fmtM(ACC.mean) + ' м';
+  $('kv-time').textContent = fmt(TIME.mean) + ' с';
+  $('kv-en').textContent = '×' + fmt(E.k, 1);
+  $('kd-en').className = 'dot ' + cls;
+  $('ks-en').textContent = cls === 'good' ? 'запас: энергии хватает' : cls === 'warn' ? 'запас: впритык' : 'энергии не хватает';
+  qa('[data-note="Ten"]').forEach(function (el) { el.innerHTML = 'запас энергии при этом <b>×' + fmt(E.k, 1) + '</b> (вкладка 4)'; });
+  qa('[data-note="Ttime"]').forEach(function (el) { el.innerHTML = 'сигнал в среднем через <b>' + fmt(TIME.mean) + ' с</b> (вкладка 3)'; });
+}
+
+/* ===== Связь ползунков с моделью ===== */
+var OUT = {
+  S: function (v) { return fmt(v) + ' м'; }, v: function (v) { return fmt(v) + ' м/с'; }, eps: function (v) { return '±' + fmt(v, v % 1 ? 1 : 0) + ' %'; },
+  clock: function (v) { return '±' + fmt(v, 2) + ' мс'; }, sigma: function (v) { return fmt(v, 2) + ' мс'; }, T: function (v) { return fmt(v, v % 1 ? 1 : 0) + ' с'; },
+  m: function (v) { return String(v); }, P: function (v) { return fmt(v, 2) + ' мВт'; }, trialsTxt: function () { return fmt(st.trials); }
+};
+var BASES_NOTE = { 1: 'только на одном конце участка', 2: 'на обоих концах участка, как в работе', 3: 'на концах и в середине участка' };
+function syncInputs() {
+  qa('input[type=range][data-key]').forEach(function (el) {
+    var k = el.dataset.key; if (String(el.value) !== String(st[k])) el.value = st[k];
+    el.style.setProperty('--p', ((st[k] - el.min) / (el.max - el.min) * 100).toFixed(2) + '%');
+  });
+  qa('input[type=radio][data-key]').forEach(function (el) { el.checked = String(st[el.dataset.key]) === el.value; });
+  qa('[data-out]').forEach(function (el) { var k = el.dataset.out; el.textContent = OUT[k](st[k]); });
+  var N = nSens(st.S);
+  qa('[data-note="N"]').forEach(function (el) { el.textContent = 'на участке 10 км — ' + N + ' ' + plural(N, 'датчик', 'датчика', 'датчиков'); });
+  qa('[data-note="T"]').forEach(function (el) { el.textContent = 'слушает трубу 0,5 с — ' + fmt(Math.min(100, 50 / st.T)) + ' % времени'; });
+  qa('[data-note="bases"]').forEach(function (el) { el.textContent = BASES_NOTE[st.bases]; });
+  qa('[data-note="link"]').forEach(function (el) { var E = energy(st); el.textContent = 'пакет передаётся ' + fmt(E.tau, 1) + ' с, окно приёма ' + fmt(E.rxw, 1) + ' с'; });
+  $('seedVal').textContent = '№ ' + st.seed;
+  var changed = Object.keys(DEF).some(function (k) { return k !== 'leak' && String(st[k]) !== String(DEF[k]); });
+  qa('.reset').forEach(function (b) { b.hidden = !changed; });
+}
+var DEPS = { S: 'acc time disp', v: 'acc disp', eps: 'acc disp', clock: 'acc disp', sigma: 'acc disp', trials: 'acc time', seed: 'acc time',
+  T: 'time disp', m: 'time disp', bases: 'time disp', agg: '', bad: '', sess: '', P: '', C: '', leak: 'disp' };
+var dirty = {}, rafId = 0, quickMode = false, dispTimer = 0;
+function invalidate(keys, quick) {
+  String(keys).split(' ').forEach(function (k) { if (k) dirty[k] = true; });
+  quickMode = quick;
+  if (!rafId) rafId = requestAnimationFrame(flush);
+}
+function flush() {
+  rafId = 0;
+  var d = dirty; dirty = {};
+  if (d.acc) computeAcc(quickMode);
+  if (d.time) computeTime(quickMode);
+  updateKPIs();
+  if (ACTIVE !== 'leak') drawActive();
+  if (d.disp) { clearTimeout(dispTimer); dispTimer = setTimeout(resimDisp, quickMode ? 160 : 0); }
+}
+function onInput(e, full) {
+  var el = e.target, k = el && el.dataset && el.dataset.key; if (!k) return;
+  if (el.type === 'radio' && !el.checked) return;
+  st[k] = typeof DEF[k] === 'number' ? Number(el.value) : el.value;
+  syncInputs();
+  invalidate(DEPS[k], !full);
+}
+document.addEventListener('input', function (e) { if (e.target.type === 'range') onInput(e, false); });
+document.addEventListener('change', function (e) {
+  var n = e.target.name;
+  if (n === 'vLeak' || n === 'vAcc' || n === 'vEn') { VIEW[n === 'vLeak' ? 'leak' : n === 'vAcc' ? 'acc' : 'en'] = e.target.value; drawActive(); return; }
+  if (e.target.id === 'envShift') { ENV_SHIFT = e.target.checked; drawLeakChart(); return; }
+  onInput(e, true);
+});
+qa('.reset').forEach(function (b) { b.addEventListener('click', function () { var lk = st.leak; Object.assign(st, DEF); st.leak = lk; syncInputs(); invalidate('acc time disp', false); }); });
+$('newSeed').addEventListener('click', function () { st.seed = 1 + Math.floor(Math.random() * 99998); if (st.seed === DEF.seed) st.seed++; syncInputs(); invalidate('acc time', false); });
+$('rndLeak').addEventListener('click', function () { newLeak(150 + Math.random() * (LSEC - 300)); });
+$('replay').addEventListener('click', function () { if (!DISP) return; if (ACTIVE !== 'leak') activate('leak'); TAU = 0; play(); });
+
+/* ===== Окно «Как устроена модель» ===== */
+var dlg = $('about');
+$('openAbout').addEventListener('click', function () { if (dlg.showModal) dlg.showModal(); else dlg.setAttribute('open', ''); });
+$('closeAbout').addEventListener('click', function () { if (dlg.close) dlg.close(); else dlg.removeAttribute('open'); });
+dlg.addEventListener('click', function (e) { if (e.target === dlg && dlg.close) dlg.close(); });
+
+/* ===== Перерисовка при изменении размеров ===== */
+var rsTimer = 0, lastSize = '';
+function sizeKey() {
+  var p = document.querySelector('.panel');
+  return $('scheme').clientWidth + 'x' + p.clientWidth + 'x' + p.clientHeight + '|' + qa('.chart.fill').map(function (c) { return c.clientWidth + ':' + c.clientHeight; }).join(',');
+}
+function onResize() {
+  var key = sizeKey();
+  if (key === lastSize) return; lastSize = key;
+  clearTimeout(rsTimer);
+  rsTimer = setTimeout(function () { if (!DISP) return; drawScheme(); setPhase(TAU); drawActive(); }, 100);
+}
+if (window.ResizeObserver) { var ro = new ResizeObserver(onResize); ro.observe(document.querySelector('.panel')); ro.observe($('scheme')); qa('.chart.fill').forEach(function (c) { ro.observe(c); }); }
+else window.addEventListener('resize', onResize);
+
+/* ===== Крупнее на большом экране: монитор или проектор показывает то же самое, но в масштабе ===== */
+var ZOOM_OK = (function () {
+  try {
+    var ua = navigator.userAgentData;
+    if (ua && ua.brands) { var b = ua.brands.filter(function (x) { return /Chromium/.test(x.brand); })[0]; return !!b && Number(b.version) >= 128; }
+    var m = /Firefox\/(\d+)/.exec(navigator.userAgent); return !!m && Number(m[1]) >= 126;
+  } catch (e) { return false; }
+})();
+function fitZoom() {
+  if (!ZOOM_OK) return;
+  var w = window.innerWidth, h = window.innerHeight, z = 1;
+  if (w >= 900 && h >= 560) z = Math.max(1, Math.min(w / 1440, h / 760, 1.45));
+  z = Math.round(z * 100) / 100;
+  document.querySelector('.app').style.zoom = z > 1 ? String(z) : '';
+  document.documentElement.style.setProperty('--z', String(z));
+}
+window.addEventListener('resize', fitZoom);
+
+/* ===== Запуск ===== */
+fitZoom();
+syncInputs();
+computeAcc(false); computeTime(false);
+DISP = simulate(LEAK.X, LEAK.seed); TAU = Infinity;
+drawScheme(); buildTimeline();
+var h0 = String(location.hash || '').replace('#', '');
+activate(TABS.indexOf(h0) >= 0 ? h0 : 'leak');
+updateKPIs();
+setPhase(TAU);
+lastSize = sizeKey();
+})();
+</script>
+
+</html>
